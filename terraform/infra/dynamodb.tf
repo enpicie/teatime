@@ -4,8 +4,8 @@
 resource "aws_dynamodb_table" "bot_table" {
   name         = "${var.app_name}-data-${var.deployment_env}"
   billing_mode = "PAY_PER_REQUEST"
-  hash_key     = "PK" # "SERVER#<server_id>" — every record for one Discord server
-  range_key    = "SK" # Record kind + id, e.g. "NOTE#<name>"
+  hash_key     = "PK" # "ORG#<organizer_id>" for an organizer's records, or "CONFIG"
+  range_key    = "SK" # "PROFILE", "EVENT#<event_id>", or "CONFIG"
 
   # Only key attributes (and GSI keys) are declared; every other attribute is
   # schemaless and written by the bot as needed.
@@ -46,6 +46,7 @@ resource "aws_iam_role_policy" "lambda_dynamodb_policy" {
           "dynamodb:UpdateItem",
           "dynamodb:DeleteItem",
           "dynamodb:Query",
+          "dynamodb:Scan", # the admin's pick list lists every organizer's events
           "dynamodb:BatchGetItem",
           "dynamodb:BatchWriteItem",
           "dynamodb:DescribeTable"

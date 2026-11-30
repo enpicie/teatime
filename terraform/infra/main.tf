@@ -80,6 +80,18 @@ resource "aws_apigatewayv2_stage" "env_stage" {
   api_id      = aws_apigatewayv2_api.api.id
   name        = var.deployment_env
   auto_deploy = true
+
+  # Throttle the bot's route. A handful of organizers use the bot; the busiest
+  # real case is one of them typing in an autocomplete field, which Discord
+  # sends as a few requests a second. 10/s steady with a burst of 20 leaves
+  # room for several organizers at once and caps how many Lambda invocations a
+  # flood of unsigned requests can cost. Over the limit, API Gateway answers
+  # 429 and Discord shows that interaction as failed.
+  route_settings {
+    route_key              = aws_apigatewayv2_route.default.route_key
+    throttling_rate_limit  = 10
+    throttling_burst_limit = 20
+  }
 }
 
 resource "aws_lambda_permission" "apigw" {

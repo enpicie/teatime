@@ -3,6 +3,7 @@ from unittest.mock import Mock, patch
 
 import bot
 import commands.command_map as command_map
+import utils.bot_messages as bot_messages
 from commands.models.discord_event import DiscordEvent
 from commands.models.response_message import ResponseMessage
 
@@ -72,6 +73,61 @@ class TestProcessBotCommand(unittest.TestCase):
         with self.assertRaises(RuntimeError) as ctx:
             bot.process_bot_command(_make_command_body("fake-command"), Mock())
         self.assertIn("did not return a message", str(ctx.exception))
+
+    def test_unknown_option_is_refused_without_running_the_command(self):
+        fake_command = Mock(return_value=ResponseMessage(content="ran"))
+        self._patch_command_map({"fake-command": {"function": fake_command, "params": []}})
+        body = _make_command_body("fake-command")
+        body["data"]["options"] = [{"name": "surprise", "type": 3, "value": "x"}]
+
+        response = bot.process_bot_command(body, Mock())
+
+        fake_command.assert_not_called()
+        self.assertEqual(response["data"]["content"], bot_messages.UNKNOWN_OPTION)
+
+
+def _make_custom_id_body(custom_id, interaction_type):
+    body = _make_command_body()
+    body["type"] = interaction_type
+    body["data"] = {"custom_id": custom_id}
+    return body
+
+
+class TestProcessCustomId(unittest.TestCase):
+    def _patch(self, name, mapping):
+        patcher = patch.dict(getattr(command_map, name), mapping, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_button_dispatches_on_the_custom_id_prefix(self):
+        handler = Mock(return_value=ResponseMessage(content="pressed"))
+        self._patch("button_map", {"thing-press": handler})
+        response = bot.process_component(_make_custom_id_body("thing-press|a|b", 3), Mock())
+        handler.assert_called_once()
+        self.assertEqual(response["data"]["content"], "pressed")
+
+    def test_modal_dispatches_on_the_custom_id_prefix(self):
+        handler = Mock(return_value=ResponseMessage(content="submitted"))
+        self._patch("modal_map", {"thing-form": handler})
+        response = bot.process_modal_submit(_make_custom_id_body("thing-form", 5), Mock())
+        handler.assert_called_once()
+        self.assertEqual(response["data"]["content"], "submitted")
+
+    def test_buttons_and_modals_do_not_share_handlers(self):
+        handler = Mock(return_value=ResponseMessage(content="submitted"))
+        self._patch("modal_map", {"thing-form": handler})
+        self._patch("button_map", {})
+        response = bot.process_component(_make_custom_id_body("thing-form", 3), Mock())
+        handler.assert_not_called()
+        self.assertEqual(response["data"]["content"], bot_messages.STALE_INTERACTION)
+
+    def test_handler_errors_are_handled_like_command_errors(self):
+        self._patch("button_map", {"thing-press": Mock(side_effect=ValueError("shown to user"))})
+        response = bot.process_component(_make_custom_id_body("thing-press", 3), Mock())
+        self.assertEqual(response["data"]["content"], "shown to user")
+        self._patch("button_map", {"thing-press": Mock(side_effect=RuntimeError("internal"))})
+        response = bot.process_component(_make_custom_id_body("thing-press", 3), Mock())
+        self.assertEqual(response["data"]["content"], bot_messages.GENERAL_ERROR)
 
 
 if __name__ == "__main__":

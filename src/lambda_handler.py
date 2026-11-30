@@ -11,8 +11,8 @@ from enums import DiscordInteractionType
 
 def lambda_handler(event, context):
     """Entry point for Discord interaction requests. Verifies the request
-    signature, dispatches commands/autocomplete to the bot, and returns the
-    Discord interaction response dict."""
+    signature, dispatches commands, autocomplete, button presses and modal
+    submits to the bot, and returns the Discord interaction response dict."""
     route = event.get("routeKey") or event.get("rawPath") or event.get("path")
     print(f"[lambda_handler] Received event: route={route} body_length={len(event.get('body') or '')}")
 
@@ -40,6 +40,10 @@ def lambda_handler(event, context):
                 response = bot.process_bot_command(body, aws_client.get_aws_services())
             elif interaction_type == DiscordInteractionType.APPLICATION_COMMAND_AUTOCOMPLETE:
                 response = bot.process_input_autocomplete(body, aws_client.get_aws_services())
+            elif interaction_type == DiscordInteractionType.MESSAGE_COMPONENT:
+                response = bot.process_component(body, aws_client.get_aws_services())
+            elif interaction_type == DiscordInteractionType.MODAL_SUBMIT:
+                response = bot.process_modal_submit(body, aws_client.get_aws_services())
             else:
                 raise ValueError(f"Unsupported interaction type: {interaction_type}")
         except Exception as e:

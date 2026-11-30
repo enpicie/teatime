@@ -48,7 +48,7 @@ class TestLambdaHandlerRouting(unittest.TestCase):
         self.assertEqual(response, command_response)
 
     def test_autocomplete_routes_to_process_input_autocomplete(self):
-        body = {"type": 4, "data": {"name": "note"}}
+        body = {"type": 4, "data": {"name": "event-edit"}}
         autocomplete_response = {"type": 8, "data": {"choices": []}}
         with patch.object(lambda_handler.bot, "process_input_autocomplete", return_value=autocomplete_response) as mock_autocomplete:
             response = lambda_handler.lambda_handler(_make_event(body), Mock())
@@ -69,10 +69,26 @@ class TestLambdaHandlerRouting(unittest.TestCase):
             lambda_handler.lambda_handler(_make_event({"type": 1}), Mock())
         self.assertIn("[UNAUTHORIZED]", str(ctx.exception))
 
+    def test_button_press_routes_to_process_component(self):
+        body = {"type": 3, "data": {"custom_id": "event-cancel"}}
+        component_response = {"type": 7, "data": {"content": "updated"}}
+        with patch.object(lambda_handler.bot, "process_component", return_value=component_response) as mock_component:
+            response = lambda_handler.lambda_handler(_make_event(body), Mock())
+        mock_component.assert_called_once_with(body, self.mock_services)
+        self.assertEqual(response, component_response)
+
+    def test_modal_submit_routes_to_process_modal_submit(self):
+        body = {"type": 5, "data": {"custom_id": "event-save|d1|abc123"}}
+        modal_response = {"type": 4, "data": {"content": "saved"}}
+        with patch.object(lambda_handler.bot, "process_modal_submit", return_value=modal_response) as mock_modal:
+            response = lambda_handler.lambda_handler(_make_event(body), Mock())
+        mock_modal.assert_called_once_with(body, self.mock_services)
+        self.assertEqual(response, modal_response)
+
     def test_unsupported_interaction_type_returns_general_error_response(self):
-        # MODAL_SUBMIT (5) is not routed; the handler swallows the error and
-        # returns the generic error ResponseMessage dict.
-        response = lambda_handler.lambda_handler(_make_event({"type": 5}), Mock())
+        # An interaction type the bot doesn't route; the handler swallows the
+        # error and returns the generic error ResponseMessage dict.
+        response = lambda_handler.lambda_handler(_make_event({"type": 99}), Mock())
         self.assertEqual(response["type"], 4)
         self.assertTrue(response["data"]["content"])
 

@@ -3,8 +3,9 @@
 ## Project
 
 teatime — serverless Discord bot on AWS Lambda, generated from
-enpicie/discord-bot-template (the same foundation as Adomi-san). Replace this
-line with what the bot does.
+enpicie/discord-bot-template (the same foundation as Adomi-san). Trusted
+organizers add, edit and remove Melty Blood events for the meltysite events
+page; the design is meltysite's `docs/events-design.md`. One deployment, prod.
 
 ## Stack
 
@@ -12,7 +13,7 @@ line with what the bot does.
 - **AWS Lambda + API Gateway v2** — serverless HTTP entry point for Discord interactions; zero idle cost.
 - **DynamoDB** (single table, pay-per-request) — bot state, keyed per Discord server.
 - **Terraform (S3 remote state via org composite action)** — one root, `terraform/infra`; state keyed per project/env.
-- **GitHub Actions** — dev pipeline on non-main pushes, release pipeline on version tags.
+- **GitHub Actions** — release pipeline on version tags (tests, deploy prod, register commands). No dev deployment.
 
 ## Structure
 

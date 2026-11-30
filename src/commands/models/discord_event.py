@@ -45,16 +45,24 @@ class DiscordEvent:
         input = next((input for input in inputs if input.name == input_name), None)
         return input.value if input else None
 
-    def get_server_id(self) -> str:
-        return self._get_event_field("guild_id")
+    def get_server_id(self) -> str | None:
+        return self.event_body.get("guild_id")
+
+    def is_dm(self) -> bool:
+        """A DM carries "user" instead of "member", so it has no roles."""
+        return "member" not in self.event_body
 
     def get_channel_id(self) -> str:
         return self._get_event_field("channel_id")
 
     def get_user_id(self) -> str:
+        if self.is_dm():
+            return self._get_event_field("user", "id")
         return self._get_event_field("member", "user", "id")
 
     def get_username(self) -> str:
+        if self.is_dm():
+            return self._get_event_field("user", "username")
         return self._get_event_field("member", "user", "username")
 
     def get_user_permission_int(self) -> int:
@@ -73,3 +81,18 @@ class DiscordEvent:
 
     def get_display_name(self) -> str:
         return self.get_user_nick() or self.get_user_global_name() or self.get_username()
+
+    def get_custom_id(self) -> str:
+        """The custom_id of the pressed button or the submitted modal."""
+        return self._get_event_field("data", "custom_id")
+
+    def get_modal_values(self) -> dict:
+        """Text typed in a submitted modal, by field custom_id. Reads both the
+        action-row shape and the label shape Discord sends back."""
+        values = {}
+        for row in self.event_body.get("data", {}).get("components", []):
+            children = row.get("components") or ([row["component"]] if "component" in row else [])
+            for child in children:
+                if "custom_id" in child:
+                    values[child["custom_id"]] = child.get("value") or ""
+        return values
