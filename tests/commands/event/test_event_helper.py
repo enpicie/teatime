@@ -49,6 +49,16 @@ class TestLinks(unittest.TestCase):
                 self.assertIsNone(link)
                 self.assertTrue(reason)
 
+    def test_backslash_links_are_refused(self):
+        # A browser opens this as evil.com, though it reads as a start.gg subdomain.
+        link, reason = event_helper.check_link("https://evil.com\\.start.gg/x")
+        self.assertIsNone(link)
+        self.assertEqual(reason, "it has a backslash in it")
+
+    def test_discordapp_invite_links_are_allowed(self):
+        url = "https://discordapp.com/invite/abc"
+        self.assertEqual(event_helper.check_link(url), (url, None))
+
     def test_empty_link_is_no_link(self):
         self.assertEqual(event_helper.check_link(""), (None, None))
 

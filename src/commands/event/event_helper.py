@@ -26,7 +26,7 @@ TYPES = {ONLINE: "Online", MAJOR: "Major", REGIONAL: "Regional"}
 
 # Links must be https and on one of these hosts (or a subdomain, e.g. www.start.gg).
 # Noah adds hosts here as organizers need them.
-LINK_HOSTS = ("start.gg", "challonge.com", "tonamel.com", "discord.gg", "discord.com")
+LINK_HOSTS = ("start.gg", "challonge.com", "tonamel.com", "discord.gg", "discord.com", "discordapp.com")
 STARTGG_HOSTS = ("start.gg", "www.start.gg")
 STARTGG_TOURNAMENT_URL = "https://www.start.gg/tournament/{slug}"
 
@@ -115,6 +115,9 @@ def check_link(value: str) -> Tuple[Optional[str], Optional[str]]:
         return None, f"it is longer than {LINK_MAX} characters"
     if any(c.isspace() for c in value):
         return None, "it has spaces in it"
+    # A browser reads `\` as `/`, so https://evil.com\.start.gg opens evil.com.
+    if "\\" in value:
+        return None, "it has a backslash in it"
     try:
         parts = urlsplit(value)
         host = (parts.hostname or "").lower()

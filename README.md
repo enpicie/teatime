@@ -66,6 +66,9 @@ Everything Noah configures, in order. Most of it is by hand, once.
    aws dynamodb put-item --region us-east-2 --table-name teatime-data-prod --item '{"PK":{"S":"CONFIG"},"SK":{"S":"CONFIG"},"organizer_role_id":{"S":"1577055175468654673"},"admin_discord_ids":{"L":[{"S":"<your Discord user id>"}]}}'
    ```
 
+   Run it in Git Bash. Windows PowerShell 5.1 strips the double quotes inside
+   the `--item` JSON, and the AWS CLI then refuses it.
+
    Until it exists, every command answers that Teatime isn't set up yet.
    Changing the role or the admins later is an edit to this record, with no
    release.
