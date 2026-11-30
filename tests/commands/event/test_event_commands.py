@@ -628,8 +628,12 @@ class TestBadPaths(EventTestCase):
 
     def test_unknown_button_or_modal_prefix_changes_nothing(self):
         self.add()
+        ref = self.ref()
         before = self.items()
-        for response in (self.press("note-delete|x"), self.submit("something-else", ONLINE_DETAILS)):
+        # Well-formed apart from the prefix, so a wrong route would get further than a shape check.
+        for response in (self.press("note-delete|x"), self.submit("something-else", ONLINE_DETAILS),
+                         self.press(f"event-detail|{ref}"),
+                         self.submit(f"event-saved|{ref}|o|0|{ORGANIZER}|Me", ONLINE_DETAILS)):
             self.assertEqual(response["data"]["content"], bot_messages.STALE_INTERACTION)
             self.assert_private(response)
         self.assertEqual(self.items(), before)
