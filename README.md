@@ -194,8 +194,8 @@ Access, checked on every command, button and form:
 Rules on what is saved ([event_helper.py](./src/commands/event/event_helper.py)):
 name up to 80 characters, frequency up to 60, description up to 500, links up
 to 200, all plain text; links must be `https` on the `LINK_HOSTS` list
-(start.gg, challonge.com, tonamel.com, discord.gg, discord.com, and their
-subdomains), and a link that fails is left out with the reason in the reply.
+(start.gg, challonge.com, tonamel.com, discord.gg, discord.com,
+discordapp.com, and their subdomains), and a link that fails is left out with the reason in the reply.
 Add a host by adding it to `LINK_HOSTS`. The events page link in replies is
 `EVENTS_PAGE_URL` in [constants.py](./src/constants.py).
 
