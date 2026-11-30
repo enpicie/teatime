@@ -11,7 +11,8 @@ page; the design is meltysite's `docs/events-design.md`. One deployment, prod.
 
 - **Python 3.12** — Lambda runtime; single language across bot, jobs, and scripts.
 - **AWS Lambda + API Gateway v2** — serverless HTTP entry point for Discord interactions; zero idle cost.
-- **DynamoDB** (single table, pay-per-request) — bot state, keyed per Discord server.
+- **DynamoDB** (single table, pay-per-request) — organizers and their events, keyed per organizer (`ORG#<organizer_id>`), plus one `CONFIG` record.
+- **SQS + deferred worker Lambda** — work that can't finish inside Discord's 3-second deadline (start.gg date lookups).
 - **Terraform (S3 remote state via org composite action)** — one root, `terraform/infra`; state keyed per project/env.
 - **GitHub Actions** — release pipeline on version tags (tests, deploy prod, register commands). No dev deployment.
 
@@ -26,6 +27,8 @@ src/                      # Main bot Lambda (Discord interactions)
   commands/command_map.py # Merges every group's mapping.py into the registry
   database/               # DynamoDB access + dataclass models
   utils/                  # Auth, Discord API, messages, deferred dispatch
+jobs/deferred_worker/     # Independent Lambda zip. CANNOT import src/ —
+                          # shared logic is duplicated with MIRROR comments.
 terraform/infra/          # Bot Lambda, API Gateway, and one file per optional feature
 scripts/                  # Discord command registration
 tests/                    # pytest unit tests, mirror source layout
@@ -45,6 +48,9 @@ The Code Style rules at the bottom of this file (imports, Discord mentions, logg
 
 - **Import carve-out:** Classes, dataclasses, exceptions, and TypedDicts MAY be from-imported; functions/constants of internal modules must use module-alias imports.
 - **Command self-discovery:** to add a command group, create `src/commands/<group>/mapping.py` with the group's `CommandMapping` dict and merge it in `src/commands/command_map.py`. Register with Discord via the register-commands workflow.
+- **Jobs are self-contained:** `jobs/<name>/` packages cannot import from `src/`. When logic must exist in both places, duplicate it and mark both copies with a MIRROR comment; never import across the boundary.
+- **Job module names are unique across jobs and distinct from `src/`'s top-level names.** Each job imports by bare name, and every job directory plus `src/` share one `sys.path` under pytest. `tests/test_job_module_names.py` enforces both; `handler.py` is the one allowed repeat.
+- **Anything that can exceed Discord's 3s deadline defers.** The handler validates, calls `deferred_dispatch.dispatch(...)`, and returns a placeholder; `jobs/deferred_worker` does the work and edits the placeholder into the result.
 
 ## Do Not Modify Without Explicit Instruction
 

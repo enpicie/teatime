@@ -73,7 +73,7 @@ class TestCommandMap(unittest.TestCase):
     def test_the_event_commands_are_registered_and_note_is_gone(self):
         self.assertEqual(
             set(command_map.command_map),
-            {"ping", "event-add-series", "event-add-major", "event-edit", "event-remove", "event-list"},
+            {"ping", "event-add", "event-edit", "event-remove", "event-list"},
         )
 
 

@@ -7,6 +7,7 @@ venv:
 # Single command to do everything: venv, install, run tests
 test: venv
 	@.venv/bin/pip install -q -r requirements-dev.txt
+	@.venv/bin/pip install -q -r jobs/deferred_worker/requirements.txt
 	@PYTHONPATH="$$PYTHONPATH:$(CURDIR)/src" .venv/bin/pytest tests/
 
 # Lint all Python source with ruff (installs dev requirements into the venv first)
@@ -18,6 +19,7 @@ lint: venv
 build:
 	@mkdir -p dist
 	@cd src && zip -qr ../dist/bot.zip .
+	@cd jobs/deferred_worker && zip -qr ../../dist/deferred-worker.zip .
 	@echo "Built Lambda zips in dist/"
 
 # There is no local Discord stack — the bot only runs deployed behind API Gateway.

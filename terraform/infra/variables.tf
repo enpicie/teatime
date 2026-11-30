@@ -39,6 +39,15 @@ variable "app_lambda_layer_hash_s3_key" {
   type        = string
 }
 
+variable "deferred_worker_lambda_layer_s3_key" {
+  description = "S3 key for .zip of Lambda layer built for the deferred worker"
+  type        = string
+}
+
+variable "deferred_worker_lambda_layer_hash_s3_key" {
+  description = "S3 key for .hash file for Lambda layer built for the deferred worker"
+  type        = string
+}
 
 variable "discord_public_key" {
   description = "Public Key for Discord bot verification"

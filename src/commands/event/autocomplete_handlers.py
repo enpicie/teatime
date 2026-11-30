@@ -8,17 +8,10 @@ from commands.models.autocomplete_response import AutocompleteResponse
 from commands.models.command_param import CommandParam, ParamChoice
 from commands.models.discord_event import DiscordEvent
 from commands.models.response_message import ResponseMessage
-from database.models.event import SERIES
 
 # Discord accepts at most 25 autocomplete choices, each name at most 100 characters.
 _MAX_CHOICES = 25
 _CHOICE_NAME_MAX = 100
-
-
-def autocomplete_timezone(event: DiscordEvent, _aws_services: AWSServices) -> AutocompleteResponse:
-    """IANA zones matching what was typed: "new york" offers America/New_York."""
-    zones = event_helper.timezone_choices(event.get_command_input_value("timezone"))
-    return AutocompleteResponse([ParamChoice(name=zone, value=zone) for zone in zones])
 
 
 def autocomplete_event(event: DiscordEvent, aws_services: AWSServices) -> AutocompleteResponse:
@@ -39,7 +32,7 @@ def autocomplete_event(event: DiscordEvent, aws_services: AWSServices) -> Autoco
     matches = sorted((e for e in events if typed in e.name.lower()), key=lambda e: e.name.lower())
     choices = []
     for e in matches[:_MAX_CHOICES]:
-        kind = "Series" if e.event_type == SERIES else "Major"
+        kind = event_helper.TYPES.get(e.event_type, e.event_type)
         label = f"{e.name} ({event_helper.REGIONS.get(e.region, e.region)}, {kind})"
         ref = event_helper.build_event_ref(e.organizer_id, e.event_id)
         choices.append(ParamChoice(name=label[:_CHOICE_NAME_MAX], value=ref))

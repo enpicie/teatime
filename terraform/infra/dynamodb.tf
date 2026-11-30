@@ -59,3 +59,30 @@ resource "aws_iam_role_policy" "lambda_dynamodb_policy" {
     ]
   })
 }
+
+# Deferred worker's table access.
+resource "aws_iam_role_policy" "deferred_worker_dynamodb_policy" {
+  name = "LambdaDynamoDBPolicy-${local.deferred_worker_name}-${var.deployment_env}"
+  role = aws_iam_role.deferred_worker_role.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "DynamoDBAccess"
+        Effect = "Allow"
+        Action = [
+          "dynamodb:GetItem",
+          "dynamodb:PutItem",
+          "dynamodb:UpdateItem",
+          "dynamodb:DeleteItem",
+          "dynamodb:Query"
+        ]
+        Resource = [
+          aws_dynamodb_table.bot_table.arn,
+          "${aws_dynamodb_table.bot_table.arn}/index/*"
+        ]
+      }
+    ]
+  })
+}

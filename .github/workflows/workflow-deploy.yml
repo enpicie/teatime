@@ -47,6 +47,9 @@ on:
       AWS_ROLE_ARN_S3:
         required: true
 
+env:
+  # MIRROR: terraform/infra/deferred_worker.tf local.deferred_worker_name — keep in sync.
+  DEFERRED_WORKER_NAME: ${{ inputs.app_name }}-deferred-worker
 
 jobs:
   deploy-via-terraform:
@@ -87,6 +90,27 @@ jobs:
           s3_bucket_name: ${{ inputs.artifact_s3_bucket }}
           aws_role_arn: ${{ secrets.AWS_ROLE_ARN_S3 }}
 
+      # ── Deferred worker Lambda ────────────────────────────────────────────
+      - name: Build and Upload Lambda Layer Artifact to S3 - Deferred Worker Lambda
+        id: build_layer_deferred_worker
+        uses: enpicie/gh-action-workflow-build-python-lambda-layer-zip@v2.2.0
+        with:
+          requirements_path: ./jobs/deferred_worker/requirements.txt
+          app_name: ${{ env.DEFERRED_WORKER_NAME }}
+          python_runtime: ${{ inputs.python_runtime }}
+          architecture: ${{ inputs.lambda_architecture }}
+          s3_layer_bucket_name: ${{ inputs.artifact_s3_bucket }}
+          aws_role_arn: ${{ secrets.AWS_ROLE_ARN_S3 }}
+          force_rebuild: ${{ inputs.force_rebuild_layer }}
+
+      - name: Upload Latest Lambda Zip to S3 - Deferred Worker Lambda
+        uses: enpicie/gh-action-workflow-upload-lambda-zip@v0.3.0
+        with:
+          source_directory: ./jobs/deferred_worker
+          app_name: ${{ env.DEFERRED_WORKER_NAME }}
+          artifact_name: ${{ env.DEFERRED_WORKER_NAME }}-latest
+          s3_bucket_name: ${{ inputs.artifact_s3_bucket }}
+          aws_role_arn: ${{ secrets.AWS_ROLE_ARN_S3 }}
 
       - name: Log Terraform input variables
         shell: bash
@@ -102,6 +126,10 @@ jobs:
           echo "app_lambda_layer_s3_key=${APP_LAMBDA_LAYER_S3_KEY}"
           echo "app_lambda_layer_hash_s3_key=${APP_LAMBDA_LAYER_HASH_S3_KEY}"
 
+          echo "=== Deferred Worker Lambda ==="
+          echo "deferred_worker_name=${DEFERRED_WORKER_NAME}"
+          echo "deferred_worker_lambda_layer_s3_key=${DEFERRED_WORKER_LAMBDA_LAYER_S3_KEY}"
+          echo "deferred_worker_lambda_layer_hash_s3_key=${DEFERRED_WORKER_LAMBDA_LAYER_HASH_S3_KEY}"
         env:
           APP_NAME: '${{ inputs.app_name }}'
           DEPLOYMENT_ENV: '${{ inputs.deployment_env }}'
@@ -110,6 +138,8 @@ jobs:
           ARTIFACT_S3_BUCKET: '${{ inputs.artifact_s3_bucket }}'
           APP_LAMBDA_LAYER_S3_KEY: '${{ steps.build_layer.outputs.s3_artifact_key }}'
           APP_LAMBDA_LAYER_HASH_S3_KEY: '${{ steps.build_layer.outputs.s3_requirements_key }}'
+          DEFERRED_WORKER_LAMBDA_LAYER_S3_KEY: '${{ steps.build_layer_deferred_worker.outputs.s3_artifact_key }}'
+          DEFERRED_WORKER_LAMBDA_LAYER_HASH_S3_KEY: '${{ steps.build_layer_deferred_worker.outputs.s3_requirements_key }}'
 
       - name: Deploy Application Config via Terraform
         uses: enpicie/gh-action-workflow-terraform-run@v0.3.1
@@ -127,4 +157,6 @@ jobs:
             TF_VAR_bucket_name=${{ inputs.artifact_s3_bucket }}
             TF_VAR_app_lambda_layer_s3_key=${{ steps.build_layer.outputs.s3_artifact_key }}
             TF_VAR_app_lambda_layer_hash_s3_key=${{ steps.build_layer.outputs.s3_requirements_key }}
+            TF_VAR_deferred_worker_lambda_layer_s3_key=${{ steps.build_layer_deferred_worker.outputs.s3_artifact_key }}
+            TF_VAR_deferred_worker_lambda_layer_hash_s3_key=${{ steps.build_layer_deferred_worker.outputs.s3_requirements_key }}
             TF_VAR_discord_public_key=${{ inputs.discord_public_key }}

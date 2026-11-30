@@ -1,5 +1,6 @@
 # Central place to configure all the bot's static messages — where its
 # "personality" shows. Keep user-facing copy here, not inline in commands.
+# MIRROR: jobs/deferred_worker/worker_messages.py — keep in sync (GENERAL_ERROR)
 # Wording is Noah's to approve on sight (events design, section 8).
 
 #############################
@@ -21,5 +22,7 @@ EVENT_NOT_FOUND = (
     "I couldn't find that event among the ones you can change, so I changed nothing. "
     "Pick one from the list as you type."
 )
-NO_EVENTS = "You have no events yet. Add one with `/event-add-series` or `/event-add-major`."
+NO_EVENTS = "You have no events yet. Add one with `/event-add`."
+SAVING = "Saving… getting the dates from start.gg."
+DATES_LOOKUP_FAILED = "I couldn't start the start.gg date lookup. Use Edit details and save again to retry."
 REMOVE_CANCELLED = "Kept it. Nothing was removed."
