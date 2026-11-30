@@ -1,0 +1,40 @@
+{
+  "config": {
+    "organizer_role_id": "1577055175468654673",
+    "admin_discord_ids": ["<your Discord user id>"]
+  },
+  "events": [
+    {
+      "type": "online",
+      "region": "north-america",
+      "name": "Example Weekly Netplay (replace me)",
+      "host_discord_id": "<host's Discord user id>",
+      "host_name": "Example Host",
+      "frequency": "Every Thursday",
+      "description": "A made-up weekly online bracket. Replace this with a real event.",
+      "event_url": "https://www.start.gg/tournament/example-weekly-netplay",
+      "community_url": "https://discord.gg/example"
+    },
+    {
+      "owner_discord_id": "<owner's Discord user id, or leave this line out to own it yourself>",
+      "type": "major",
+      "region": "emea",
+      "name": "Example Major 2027 (replace me)",
+      "host_discord_id": "<host's Discord user id>",
+      "host_name": "Example Organizer",
+      "description": "A made-up major. Its dates come from its start.gg tournament.",
+      "event_url": "https://www.start.gg/tournament/example-major-2027",
+      "community_url": ""
+    },
+    {
+      "type": "regional",
+      "region": "asia",
+      "name": "Example Regional 2027 (replace me)",
+      "host_discord_id": "<host's Discord user id>",
+      "host_name": "Example Organizer",
+      "description": "",
+      "event_url": "https://www.start.gg/tournament/example-regional-2027",
+      "community_url": ""
+    }
+  ]
+}

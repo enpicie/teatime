@@ -106,6 +106,10 @@ def clean_text(value: Optional[str], keep_newlines: bool = False) -> str:
         return value.strip()
     return " ".join(value.split())
 
+def check_host_name(value: Optional[str]) -> str:
+    """The host's display name as stored: plain text, cut to its cap."""
+    return clean_text(value)[:HOST_NAME_MAX]
+
 def check_link(value: str) -> Tuple[Optional[str], Optional[str]]:
     """Returns (link, None) if the link is allowed, (None, reason) if it isn't,
     and (None, None) if it is empty."""
@@ -220,7 +224,7 @@ def parse_pending(type_code: str, region_code: str, host_id: str, host_name: str
     """Reads back (type, region, host id, host name), checking each again."""
     event_type = next((t for t, code in _TYPE_CODES.items() if code == type_code), None)
     region = next((r for r, code in _REGION_CODES.items() if code == region_code), None)
-    return check_type(event_type), check_region(region), check_discord_id(host_id), clean_text(host_name)[:HOST_NAME_MAX]
+    return check_type(event_type), check_region(region), check_discord_id(host_id), check_host_name(host_name)
 
 
 ##########################################

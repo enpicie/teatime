@@ -16,9 +16,10 @@ def _to_id(value: Any) -> Optional[str]:
 
 @dataclass
 class BotConfig(SubscriptableMixin):
-    """Who may use the bot. One record, PK = SK = "CONFIG", set by hand.
+    """Who may use the bot. One record, PK = SK = "CONFIG", written by
+    scripts/seed_events.py.
 
-    Read leniently because it is edited in the console: a single id or a list,
+    Read leniently because it can also be edited in the console: a single id or a list,
     strings or numbers. Anything else reads as unset.
     """
     class Keys:

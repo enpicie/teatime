@@ -56,22 +56,40 @@ Everything Noah configures, in order. Most of it is by hand, once.
 
    Until it has a value, a major or regional saves without dates and the reply
    says the start.gg token isn't set up.
-4. **The `CONFIG` record** in `teatime-data-prod`: who may use the bot
-   (`organizer_role_id`, the organizer role) and who is admin
-   (`admin_discord_ids`, a list of Discord user ids). Fill in your Discord user
-   id (Discord → Settings → Advanced → Developer Mode, then right-click your
-   name → Copy User ID):
+4. **Starting data.** [scripts/seed_events.py](./scripts/seed_events.py)
+   writes the `CONFIG` record and the first events into `teatime-data-prod`
+   from one file. `CONFIG` says who may use the bot (`organizer_role_id`, the
+   organizer role) and who is admin (`admin_discord_ids`). Each event is
+   written under its owner (`owner_discord_id`, default the first admin), who
+   can then edit and remove it in Discord like one they posted. Events go
+   through the bot's own rules, and a major's or regional's dates come from
+   start.gg, so do step 3 first.
 
-   ```bash
-   aws dynamodb put-item --region us-east-2 --table-name teatime-data-prod --item '{"PK":{"S":"CONFIG"},"SK":{"S":"CONFIG"},"organizer_role_id":{"S":"1577055175468654673"},"admin_discord_ids":{"L":[{"S":"<your Discord user id>"}]}}'
+   Copy the example and fill it in. Discord ids go in quotes (Discord →
+   Settings → Advanced → Developer Mode, then right-click a name → Copy User
+   ID). Then, in Windows PowerShell from the repo, with your AWS login (the
+   same credentials the `aws` CLI uses; set `$env:AWS_PROFILE` for a named
+   profile):
+
+   ```powershell
+   Copy-Item seed\events.example.json seed\events.json
+   $env:PYTHONTZPATH = "$env:APPDATA\Python\Python314\site-packages\tzdata\zoneinfo"
+   .venv\Scripts\python.exe scripts\seed_events.py seed\events.json
+   .venv\Scripts\python.exe scripts\seed_events.py seed\events.json --apply
    ```
 
-   Run it in Git Bash. Windows PowerShell 5.1 strips the double quotes inside
-   the `--item` JSON, and the AWS CLI then refuses it.
+   The first run is a dry run: it prints every record it would write and
+   every problem (a link left out, a failed date lookup, a refused record),
+   and writes nothing. Fix the file until it reads right, then run with
+   `--apply`. Running it again is safe: an event with the same owner and name
+   is updated, never duplicated. `PYTHONTZPATH` points at time zone data,
+   which Windows lacks; without it the script stops, since dates could come
+   out a day off. To use a start.gg token without the secret, set
+   `$env:STARTGG_API_TOKEN`. `seed/events.json` is git-ignored.
 
-   Until it exists, every command answers that Teatime isn't set up yet.
-   Changing the role or the admins later is an edit to this record, with no
-   release.
+   Until `CONFIG` exists, every command answers that Teatime isn't set up
+   yet. Changing the role or the admins later is an edit to the file and
+   another run (or to the record in the console), with no release.
 5. **The interactions URL.** Copy the `interactions_endpoint_url` Terraform
    output (in the deploy job's log) into the Developer Portal → General
    Information → **Interactions Endpoint URL**. It has the shape
@@ -207,7 +225,7 @@ There's one DynamoDB table (`teatime-data-prod`) with on-demand billing:
 |---|---|---|
 | `ORG#<organizer_id>` | `PROFILE` | who the organizer is (created on their first event) |
 | `ORG#<organizer_id>` | `EVENT#<event_id>` | one of that organizer's events |
-| `CONFIG` | `CONFIG` | `organizer_role_id` and `admin_discord_ids`, set by hand |
+| `CONFIG` | `CONFIG` | `organizer_role_id` and `admin_discord_ids`, written by the seed script (Setup step 4) |
 
 An event has `event_id`, `organizer_id`, `type`, `region`, `name`,
 `host_discord_id`, `host_name`, then `frequency` (online) or `start_date` and
