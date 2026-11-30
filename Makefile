@@ -24,5 +24,5 @@ build:
 dev:
 	@echo "There is no local development stack for this project."
 	@echo "Discord interactions require a deployed endpoint (API Gateway -> Lambda)."
-	@echo "Push to any non-main branch to deploy to dev via the 'Dev Pipeline' GitHub Actions workflow,"
-	@echo "or trigger it manually with workflow_dispatch. Use 'make test' for local verification."
+	@echo "There is one deployment (prod), made by pushing a version tag (the 'Release Pipeline' workflow)."
+	@echo "Use 'make test' for local verification."

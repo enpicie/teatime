@@ -3,13 +3,6 @@ name: 'Register Discord Bot Slash Commands'
 on:
   workflow_dispatch:
     inputs:
-      environment:
-        description: Deployment environment (dev or prod)
-        required: true
-        type: choice
-        options:
-          - dev
-          - prod
       command_name:
         description: "Command name ('ping'), prefix ('admin' = all admin-* commands), or 'all'"
         required: true
@@ -17,17 +10,11 @@ on:
 
   workflow_call:
     inputs:
-      environment:
-        description: Deployment environment (dev or prod)
-        required: true
-        type: string
       command_name:
         description: "Command name, prefix (e.g. 'admin'), or 'all'"
         required: true
         type: string
     secrets:
-      DISCORD_BOT_TOKEN_DEV:
-        required: true
       DISCORD_BOT_TOKEN_PROD:
         required: true
 
@@ -43,32 +30,19 @@ jobs:
         shell: bash
         run: |
           echo "Logging input variables:"
-          echo "Environment (inputs.environment): ${{ inputs.environment }}"
           echo "Command Name (inputs.command_name): ${{ inputs.command_name }}"
 
       - name: Set Environment Variables
         shell: bash
         run: |
-          ENV_NAME="${{ inputs.environment }}"
-
-          # Use explicit shell if/else to set variables directly into the $GITHUB_ENV for all subsequent steps
-          if [ "$ENV_NAME" == "prod" ]; then
-            echo "::notice title=Environment Selection::Setting Production Variables."
-            echo "DISCORD_APP_ID=${{ vars.DISCORD_APP_ID_PROD }}" >> $GITHUB_ENV
-            echo "DISCORD_BOT_TOKEN=${{ secrets.DISCORD_BOT_TOKEN_PROD }}" >> $GITHUB_ENV
-          else
-            echo "::notice title=Environment Selection::Setting Development Variables (Default/Fallback)."
-            echo "DISCORD_APP_ID=${{ vars.DISCORD_APP_ID_DEV }}" >> $GITHUB_ENV
-            echo "DISCORD_BOT_TOKEN=${{ secrets.DISCORD_BOT_TOKEN_DEV }}" >> $GITHUB_ENV
-          fi
+          # One deployment (prod), so one app: set its variables into $GITHUB_ENV for all subsequent steps
+          echo "DISCORD_APP_ID=${{ vars.DISCORD_APP_ID_PROD }}" >> $GITHUB_ENV
+          echo "DISCORD_BOT_TOKEN=${{ secrets.DISCORD_BOT_TOKEN_PROD }}" >> $GITHUB_ENV
 
           echo "COMMAND_NAME=${{ inputs.command_name }}" >> $GITHUB_ENV
 
       - name: Verify Environment Variable Setup
         shell: bash
-        env:
-          # Re-declare ENV_NAME here to be available in this step's shell environment
-          ENV_NAME: ${{ inputs.environment }}
         run: |
           # The variables DISCORD_APP_ID and DISCORD_BOT_TOKEN are available from $GITHUB_ENV
 
