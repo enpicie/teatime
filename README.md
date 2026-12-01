@@ -28,10 +28,14 @@ The bot Lambda also uses:
 
 Everything Noah configures, in order. Most of it is by hand, once.
 
-1. **Repo variable and secret** (GitHub → Settings → Secrets and variables → Actions):
+1. **Repo variable and secrets** (GitHub → Settings → Secrets and variables → Actions):
    - variable `DISCORD_APP_ID_PROD` = `1577053139000102973`
    - secret `DISCORD_BOT_TOKEN_PROD` = the bot token (Developer Portal → Bot → Reset Token).
      Only command registration uses it; the Lambdas don't.
+   - secret `STARTGG_API_KEY` = a start.gg API token (start.gg → Developer
+     Settings). Each release writes it into the AWS secret
+     `teatime-startgg-api-token-prod`, which the deferred worker reads to get a
+     major's or regional's dates. The release fails without it.
 
    The pipelines also use the org-level secrets `AWS_ROLE_ARN_LAMBDA_APIGW_DDB_SQS`
    (Terraform) and `AWS_ROLE_ARN_S3` (artifact upload), which repos in the
@@ -50,26 +54,16 @@ Everything Noah configures, in order. Most of it is by hand, once.
    Developer Mode, then right-click a name or role → Copy ID.)
 3. **Deploy:** push a version tag (`git tag 1.0.0 && git push origin 1.0.0`).
    The Release Pipeline runs the tests, deploys prod, **and registers every
-   command with Discord** (step 7). The next steps need what the deploy
+   command with Discord** (step 6). The next steps need what the deploy
    creates.
-4. **The start.gg token.** Terraform creates the secret
-   `teatime-startgg-api-token-prod` empty. Put a start.gg API token
-   (start.gg → Developer Settings) in it, in the console or with:
-
-   ```bash
-   aws secretsmanager put-secret-value --region us-east-2      --secret-id teatime-startgg-api-token-prod      --secret-string '<start.gg API token>'
-   ```
-
-   Until it has a value, a major or regional saves without dates and the reply
-   says the start.gg token isn't set up.
-5. **The interactions URL.** Copy the `interactions_endpoint_url` Terraform
+4. **The interactions URL.** Copy the `interactions_endpoint_url` Terraform
    output (in the deploy job's log) into the Developer Portal → General
    Information → **Interactions Endpoint URL**. It has the shape
    `https://<api-id>.execute-api.us-east-2.amazonaws.com/prod/teatime`. Discord
    pings it when you save, and the bot answers the ping.
-6. **The invite.** Invite the bot to the organizer server (OAuth2 → URL
+5. **The invite.** Invite the bot to the organizer server (OAuth2 → URL
    Generator → scopes `bot` + `applications.commands`) and try `/event-list`.
-7. **Registering commands.** Every release registers every command
+6. **Registering commands.** Every release registers every command
    automatically, after the deploy. To register by hand instead, run **Register
    Discord Bot Slash Commands** from the Actions tab
    ([Command registration](#command-registration)).

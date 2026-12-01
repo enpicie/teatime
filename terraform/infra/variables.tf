@@ -54,6 +54,12 @@ variable "discord_public_key" {
   type        = string
 }
 
+variable "startgg_api_key" {
+  description = "Start.gg API key for accessing the start.gg GraphQL API"
+  type        = string
+  sensitive   = true
+}
+
 variable "organizer_role_id" {
   description = "Discord id of the organizer role (config.env ORGANIZER_ROLE_ID). Empty: every command answers that Teatime isn't set up"
   type        = string

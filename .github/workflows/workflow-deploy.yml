@@ -56,6 +56,8 @@ on:
         required: true
       AWS_ROLE_ARN_S3:
         required: true
+      STARTGG_API_KEY:
+        required: true
 
 env:
   # MIRROR: terraform/infra/deferred_worker.tf local.deferred_worker_name — keep in sync.
@@ -170,5 +172,6 @@ jobs:
             TF_VAR_deferred_worker_lambda_layer_s3_key=${{ steps.build_layer_deferred_worker.outputs.s3_artifact_key }}
             TF_VAR_deferred_worker_lambda_layer_hash_s3_key=${{ steps.build_layer_deferred_worker.outputs.s3_requirements_key }}
             TF_VAR_discord_public_key=${{ inputs.discord_public_key }}
+            TF_VAR_startgg_api_key=${{ secrets.STARTGG_API_KEY }}
             TF_VAR_organizer_role_id=${{ inputs.organizer_role_id }}
             TF_VAR_admin_discord_ids=${{ inputs.admin_discord_ids }}

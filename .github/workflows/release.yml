@@ -91,6 +91,7 @@ jobs:
     secrets:
       AWS_ROLE_ARN_LAMBDA_APIGW_DDB_SQS: ${{ secrets.AWS_ROLE_ARN_LAMBDA_APIGW_DDB_SQS }}
       AWS_ROLE_ARN_S3: ${{ secrets.AWS_ROLE_ARN_S3 }}
+      STARTGG_API_KEY: ${{ secrets.STARTGG_API_KEY }}
 
   register-commands:
     needs: deploy

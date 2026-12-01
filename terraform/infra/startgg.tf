@@ -1,11 +1,15 @@
 # ── start.gg ────────────────────────────────────────────────────────────────
 # The deferred worker reads a major's or regional's dates from start.gg with
-# this token. Terraform creates the secret empty; Noah puts the token in by
-# hand (README, Setup), so it never passes through GitHub or Terraform state.
-# Until it has a value, lookups fail and events save without dates.
+# this token, set from the STARTGG_API_KEY repo secret on every release (as in
+# adomi-san-bot).
 resource "aws_secretsmanager_secret" "startgg_api_token" {
   name        = "${var.app_name}-startgg-api-token-${var.deployment_env}"
   description = "start.gg API token for ${var.app_name}"
+}
+
+resource "aws_secretsmanager_secret_version" "startgg_api_token" {
+  secret_id     = aws_secretsmanager_secret.startgg_api_token.id
+  secret_string = var.startgg_api_key
 }
 
 resource "aws_iam_role_policy" "deferred_worker_startgg_secret_policy" {
