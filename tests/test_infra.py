@@ -31,12 +31,26 @@ class TestInfra(unittest.TestCase):
         self.assertRegex(table, r'name\s*=\s*"\$\{var\.app_name\}-data-\$\{var\.deployment_env\}"')
 
     def test_startgg_secret_has_the_name_the_readme_gives_and_the_worker_reads_it(self):
-        secret = _block((INFRA / "startgg.tf").read_text(encoding="utf-8"), 'resource "aws_secretsmanager_secret" "startgg_api_token"')
+        startgg = (INFRA / "startgg.tf").read_text(encoding="utf-8")
+        secret = _block(startgg, 'resource "aws_secretsmanager_secret" "startgg_api_token"')
         self.assertRegex(secret, r'name\s*=\s*"\$\{var\.app_name\}-startgg-api-token-\$\{var\.deployment_env\}"')
         worker = _block((INFRA / "deferred_worker.tf").read_text(encoding="utf-8"), 'resource "aws_lambda_function" "deferred_worker"')
         self.assertRegex(worker, r"STARTGG_SECRET_NAME\s*=\s*aws_secretsmanager_secret\.startgg_api_token\.name")
         readme = (INFRA.parent.parent / "README.md").read_text(encoding="utf-8")
-        self.assertIn("--secret-id teatime-startgg-api-token-prod", readme)
+        self.assertIn("`teatime-startgg-api-token-prod`", readme)
+
+    def test_startgg_token_reaches_the_secret_from_the_repo_secret(self):
+        """STARTGG_API_KEY repo secret -> release.yml -> workflow-deploy.yml -> Terraform -> the secret's value."""
+        root = INFRA.parent.parent
+        release = (root / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        deploy = (root / ".github" / "workflows" / "workflow-deploy.yml").read_text(encoding="utf-8")
+        self.assertIn("STARTGG_API_KEY: ${{ secrets.STARTGG_API_KEY }}", release)
+        self.assertIn("TF_VAR_startgg_api_key=${{ secrets.STARTGG_API_KEY }}", deploy)
+        variable = _block((INFRA / "variables.tf").read_text(encoding="utf-8"), 'variable "startgg_api_key"')
+        self.assertRegex(variable, r"sensitive\s*=\s*true")
+        version = _block((INFRA / "startgg.tf").read_text(encoding="utf-8"), 'resource "aws_secretsmanager_secret_version" "startgg_api_token"')
+        self.assertRegex(version, r"secret_id\s*=\s*aws_secretsmanager_secret\.startgg_api_token\.id")
+        self.assertRegex(version, r"secret_string\s*=\s*var\.startgg_api_key\b")
 
     def test_bot_lambda_gets_the_worker_queue(self):
         bot = _block((INFRA / "main.tf").read_text(encoding="utf-8"), 'resource "aws_lambda_function" "bot_lambda"')
