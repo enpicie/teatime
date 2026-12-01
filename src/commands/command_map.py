@@ -5,9 +5,11 @@ from commands.models.command_mapping import CommandMapping, CustomIdMapping
 # dict and scripts/register_commands.py registers every entry with Discord.
 # One group per line, trailing commas, so adding or deleting a group is one line.
 from commands.event.mapping import event_commands_mapping, event_modal_mapping, event_button_mapping
+from commands.help.mapping import help_commands_mapping
 
 command_map: CommandMapping = {
     **event_commands_mapping,
+    **help_commands_mapping,
 }
 
 # Modal submits and button presses, merged the same way and dispatched by

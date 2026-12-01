@@ -22,7 +22,7 @@ ROLE_ID = "555000000000000000"
 ORGANIZER = "100000000000000001"
 OTHER = "200000000000000002"
 ADMIN = "900000000000000009"
-HOST = "300000000000000003"
+NAMED = "300000000000000003"  # someone named as an event's organizer
 # 14 Feb 2027 15:00 UTC to 17 Feb 2027 05:00 UTC, as start.gg's startAt/endAt.
 START_AT, START_UNIX = "2027-02-14T15:00:00Z", 1802617200
 END_AT, END_UNIX = "2027-02-17T05:00:00Z", 1802840400
@@ -34,6 +34,10 @@ ONLINE_DETAILS = {"name": "Melty Mondays", "frequency": "Every Monday",
 MAJOR_DETAILS = {"name": "Frosty Faustings XIX",
                  "event_url": "https://www.start.gg/tournament/frosty-faustings-xix-2027/details",
                  "description": "", "community_url": ""}
+ORGANIZER_FIELDS = ("organizer_discord_id", "organizer_name")
+# Attribute names from before host became organizer and the owner attribute became owner_id.
+LEGACY_FIELDS = ("organizer_id", "host_discord_id", "host_name")
+DEFAULT = object()
 
 
 def _body(user_id: str, data: dict, interaction_type: int, roles=None, dm=False) -> dict:
@@ -48,13 +52,14 @@ def _body(user_id: str, data: dict, interaction_type: int, roles=None, dm=False)
     return body
 
 
-def command(name: str, options: dict, user_id=ORGANIZER, roles=None, dm=False, host=None) -> dict:
+def command(name: str, options: dict, user_id=ORGANIZER, roles=None, dm=False, organizer=None,
+            organizer_nick="Melty NA") -> dict:
     opts = [{"name": k, "type": 3, "value": v} for k, v in options.items()]
     data = {"name": name, "options": opts}
-    if host:
-        opts.append({"name": "host", "type": 6, "value": host})
-        data["resolved"] = {"users": {host: {"id": host, "username": "hostuser", "global_name": "Host Global"}},
-                            "members": {host: {"nick": "Melty NA"}}}
+    if organizer:
+        opts.append({"name": "organizer", "type": 6, "value": organizer})
+        data["resolved"] = {"users": {organizer: {"id": organizer, "username": "someuser", "global_name": "Some Global"}},
+                            "members": {organizer: {"nick": organizer_nick}}}
     return _body(user_id, data, 2, roles, dm)
 
 
@@ -132,14 +137,18 @@ class EventTestCase(unittest.TestCase):
         messages = self.queue.receive_messages(MaxNumberOfMessages=10)
         return [json.loads(m.body) for m in messages]
 
-    def add(self, event_type="online", details=None, region="north-america", user_id=ORGANIZER, host=None):
-        modal = self.run_command("event-add", {"type": event_type, "region": region}, user_id=user_id, host=host)
+    def add(self, event_type="online", details=None, region="north-america", user_id=ORGANIZER, organizer=DEFAULT):
+        """Adds through the command and its modal. An online event names NAMED
+        as its organizer unless told otherwise; a major or regional names nobody."""
+        if organizer is DEFAULT:
+            organizer = NAMED if event_type == "online" else None
+        modal = self.run_command("event-add", {"type": event_type, "region": region}, user_id=user_id, organizer=organizer)
         self.assertEqual(modal["type"], DiscordCallbackType.MODAL, modal)
         default = ONLINE_DETAILS if event_type == "online" else MAJOR_DETAILS
         return self.submit(modal["data"]["custom_id"], default if details is None else details, user_id=user_id)
 
     def ref(self, user_id=ORGANIZER, index=0):
-        mine = sorted((e for e in self.events() if e["organizer_id"] == f"d{user_id}"), key=lambda e: e["name"])
+        mine = sorted((e for e in self.events() if e["PK"] == f"ORG#d{user_id}"), key=lambda e: e["name"])
         return f"d{user_id}|{mine[index]['event_id']}"
 
     def assert_private(self, response):
@@ -155,17 +164,17 @@ class TestAddOnline(EventTestCase):
         self.assert_private(response)
         content = response["data"]["content"]
         self.assertIn("Saved: Melty Mondays (North America, Online)", content)
-        self.assertIn("Hosted by Organizer 01 · Every Monday", content)
+        self.assertIn("Organized by Melty NA · Every Monday", content)
         self.assertIn("https://<site>/events/", content)
 
         [saved] = self.events()
         self.assertEqual(saved["PK"], f"ORG#d{ORGANIZER}")
         self.assertEqual(saved["SK"], f"EVENT#{saved['event_id']}")
         self.assertRegex(saved["event_id"], r"^[a-z0-9]{6}$")
-        expected = {"organizer_id": f"d{ORGANIZER}", "type": "online", "region": "north-america",
-                    "host_discord_id": ORGANIZER, "host_name": "Organizer 01", **ONLINE_DETAILS}
+        expected = {"owner_id": f"d{ORGANIZER}", "type": "online", "region": "north-america",
+                    "organizer_discord_id": NAMED, "organizer_name": "Melty NA", **ONLINE_DETAILS}
         self.assertEqual({k: saved[k] for k in expected}, expected)
-        for absent in ("start_at", "end_at"):
+        for absent in ("start_at", "end_at", *LEGACY_FIELDS):
             self.assertNotIn(absent, saved)
         self.assertEqual(saved["created_at"], saved["updated_at"])
 
@@ -176,7 +185,7 @@ class TestAddOnline(EventTestCase):
         self.assertEqual(self.queued(), [])
 
     def test_online_modal_has_the_five_design_fields(self):
-        modal = self.run_command("event-add", {"type": "online", "region": "emea"})
+        modal = self.run_command("event-add", {"type": "online", "region": "emea"}, organizer=NAMED)
         self.assertEqual(modal["data"]["title"], "New online event")
         fields = modal_fields(modal)
         self.assertEqual(list(fields), ["name", "frequency", "description", "event_url", "community_url"])
@@ -185,17 +194,24 @@ class TestAddOnline(EventTestCase):
         self.assertTrue(fields["frequency"]["component"]["required"])
         self.assertFalse(fields["event_url"]["component"]["required"])
 
-    def test_host_option_names_someone_else(self):
-        self.add(host=HOST)
+    def test_the_caller_can_name_themselves_as_organizer(self):
+        self.add(organizer=ORGANIZER)
         [saved] = self.events()
-        self.assertEqual((saved["host_discord_id"], saved["host_name"]), (HOST, "Melty NA"))
-        self.assertEqual(saved["organizer_id"], f"d{ORGANIZER}")
+        self.assertEqual((saved["organizer_discord_id"], saved["organizer_name"]), (ORGANIZER, "Melty NA"))
+        self.assertEqual(saved["PK"], f"ORG#d{ORGANIZER}")
 
-    def test_host_option_without_resolved_user_is_refused(self):
-        body = command("event-add", {"type": "online", "region": "emea"}, host=HOST)
+    def test_online_without_an_organizer_gets_a_private_reply_and_no_form(self):
+        response = self.run_command("event-add", {"type": "online", "region": "emea"})
+        self.assertEqual(response["type"], DiscordCallbackType.MESSAGE_WITH_SOURCE)
+        self.assertEqual(response["data"]["content"], bot_messages.ORGANIZER_REQUIRED)
+        self.assert_private(response)
+        self.assertEqual(self.events(), [])
+
+    def test_organizer_option_without_resolved_user_is_refused(self):
+        body = command("event-add", {"type": "online", "region": "emea"}, organizer=NAMED)
         del body["data"]["resolved"]
         response = bot.process_bot_command(body, self.aws)
-        self.assertIn("Pick the host", response["data"]["content"])
+        self.assertIn("Pick the organizer", response["data"]["content"])
 
     def test_adding_writes_only_event_records(self):
         self.add()
@@ -261,17 +277,18 @@ class TestAddOnline(EventTestCase):
         response = self.submit(f"event-new|o|9|{ORGANIZER}|Name", ONLINE_DETAILS)
         self.assertIn("region", response["data"]["content"])
         response = self.submit("event-new|o|0|notanid|Name", ONLINE_DETAILS)
-        self.assertIn("host", response["data"]["content"])
+        self.assertIn("organizer", response["data"]["content"])
+        response = self.submit("event-new|o|0||", ONLINE_DETAILS)
+        self.assertIn("organizer", response["data"]["content"])
         response = self.submit("event-new|o|0", ONLINE_DETAILS)
         self.assertEqual(response["data"]["content"], bot_messages.STALE_INTERACTION)
         self.assertEqual(self.events(), [])
 
-    def test_host_name_with_the_separator_survives_the_round_trip(self):
-        body = command("event-add", {"type": "online", "region": "emea"}, host=HOST)
-        body["data"]["resolved"]["members"][HOST]["nick"] = "Melty | NA"
-        modal = bot.process_bot_command(body, self.aws)
+    def test_organizer_name_with_the_separator_survives_the_round_trip(self):
+        modal = self.run_command("event-add", {"type": "online", "region": "emea"}, organizer=NAMED,
+                                 organizer_nick="Melty | NA")
         self.submit(modal["data"]["custom_id"], ONLINE_DETAILS)
-        self.assertEqual(self.events()[0]["host_name"], "Melty | NA")
+        self.assertEqual(self.events()[0]["organizer_name"], "Melty | NA")
 
 
 class TestAddDated(EventTestCase):
@@ -294,18 +311,19 @@ class TestAddDated(EventTestCase):
         [saved] = self.events()
         self.assertEqual(saved["type"], "major")
         self.assertEqual(saved["event_url"], "https://www.start.gg/tournament/frosty-faustings-xix-2027")
-        for absent in ("start_at", "end_at", "frequency", "description", "community_url"):
+        for absent in ("start_at", "end_at", "frequency", "description", "community_url", *ORGANIZER_FIELDS):
             self.assertNotIn(absent, saved)
 
         [job] = self.queued()
         self.assertEqual(job["command_name"], "startgg-dates")
         self.assertEqual(job["event_body"]["token"], "interaction-token")
         details = job["details"]
-        self.assertEqual((details["organizer_id"], details["event_id"]), (f"d{ORGANIZER}", saved["event_id"]))
+        self.assertEqual((details["owner_id"], details["event_id"]), (f"d{ORGANIZER}", saved["event_id"]))
         self.assertEqual(details["slug"], "frosty-faustings-xix-2027")
         self.assertEqual(details["event_url"], saved["event_url"])
-        self.assertEqual(details["head"], "Saved: Frosty Faustings XIX (North America, Major)\nHosted by Organizer 01")
+        self.assertEqual(details["head"], "Saved: Frosty Faustings XIX (North America, Major)")
         self.assertIn("https://<site>/events/", details["tail"])
+        self.assertNotIn(bot_messages.ORGANIZER_NOT_LISTED, details["tail"])
         self.assertEqual(details["components"][0]["components"][0]["custom_id"], f"event-details|{self.ref()}")
 
     def test_non_startgg_link_saves_without_dates_and_says_why(self):
@@ -329,6 +347,20 @@ class TestAddDated(EventTestCase):
         response = self.add("major", details={**MAJOR_DETAILS, "event_url": ""})
         self.assertIn("Event link is required", response["data"]["content"])
         self.assertEqual(self.events(), [])
+
+    def test_an_organizer_given_for_a_major_or_regional_is_not_saved_and_the_reply_says_so(self):
+        response = self.add("major", organizer=NAMED)
+        self.assertEqual(response["data"]["content"], bot_messages.SAVING)
+        [job] = self.queued()
+        self.assertIn(bot_messages.ORGANIZER_NOT_LISTED, job["details"]["tail"])
+        self.assertEqual(job["details"]["head"], "Saved: Frosty Faustings XIX (North America, Major)")
+        response = self.add("regional", details={**MAJOR_DETAILS, "name": "Regional", "event_url": "https://challonge.com/abc"},
+                            organizer=NAMED)
+        self.assertIn(bot_messages.ORGANIZER_NOT_LISTED, response["data"]["content"])
+        self.assertNotIn("Organized by", response["data"]["content"])
+        for saved in self.events():
+            for absent in ORGANIZER_FIELDS:
+                self.assertNotIn(absent, saved)
 
     def test_failed_dispatch_still_answers_with_the_saved_event(self):
         with patch.object(event_commands.deferred_dispatch, "dispatch", side_effect=RuntimeError("sqs down")):
@@ -370,7 +402,7 @@ class TestAccess(EventTestCase):
         self.assertEqual(response["data"]["content"], bot_messages.REQUIRE_ORGANIZER_ROLE)
 
     def test_admin_passes_without_the_role(self):
-        modal = self.run_command("event-add", {"type": "online", "region": "emea"}, user_id=ADMIN, roles=[])
+        modal = self.run_command("event-add", {"type": "online", "region": "emea"}, user_id=ADMIN, roles=[], organizer=NAMED)
         response = self.submit(modal["data"]["custom_id"], ONLINE_DETAILS, user_id=ADMIN, roles=[])
         self.assertIn("Saved", response["data"]["content"])
 
@@ -390,7 +422,7 @@ class TestAccess(EventTestCase):
             with self.subTest(user=user_id):
                 response = self.run_command("event-list", {}, user_id=user_id, roles=[])
                 self.assertNotEqual(response["data"]["content"], bot_messages.REQUIRE_ORGANIZER_ROLE)
-        refused = self.run_command("event-list", {}, user_id=HOST, roles=[])
+        refused = self.run_command("event-list", {}, user_id=NAMED, roles=[])
         self.assertEqual(refused["data"]["content"], bot_messages.REQUIRE_ORGANIZER_ROLE)
 
     def test_pick_list_shows_only_the_callers_events(self):
@@ -427,9 +459,9 @@ class TestAccess(EventTestCase):
             self.assertEqual(response["data"]["content"], bot_messages.EVENT_NOT_FOUND)
         self.assertEqual(self.items(), before)
 
-    def test_naming_someone_as_host_gives_them_no_rights(self):
-        self.add(host=HOST)
-        response = self.run_command("event-edit", {"event": self.ref()}, user_id=HOST)
+    def test_naming_someone_as_organizer_gives_them_no_rights(self):
+        self.add(organizer=NAMED)
+        response = self.run_command("event-edit", {"event": self.ref()}, user_id=NAMED)
         self.assertEqual(response["data"]["content"], bot_messages.EVENT_NOT_FOUND)
 
     def test_admin_can_edit_and_remove_anyones_event(self):
@@ -455,7 +487,7 @@ class TestEdit(EventTestCase):
         response = self.run_command("event-edit", {"event": self.ref()})
         self.assertEqual(response["type"], DiscordCallbackType.MODAL)
         self.assertEqual(response["data"]["title"], "Edit online event")
-        self.assertTrue(response["data"]["custom_id"].startswith(f"event-save|{self.ref()}|o|0|{ORGANIZER}|"))
+        self.assertEqual(response["data"]["custom_id"], f"event-save|{self.ref()}|o|0|{NAMED}|Melty NA")
         values = {k: f["component"].get("value") for k, f in modal_fields(response).items()}
         self.assertEqual(values, ONLINE_DETAILS)
 
@@ -471,15 +503,22 @@ class TestEdit(EventTestCase):
             self.assertNotIn(cleared, saved)
         self.assertEqual(saved["created_at"], created)
 
-    def test_region_and_host_options_are_saved_on_submit(self):
+    def test_region_and_organizer_options_are_saved_on_submit(self):
         self.add()
-        modal = self.run_command("event-edit", {"event": self.ref(), "region": "asia"}, host=HOST)
+        modal = self.run_command("event-edit", {"event": self.ref(), "region": "asia"}, organizer=OTHER,
+                                 organizer_nick="Melty Asia")
         self.assertEqual(self.events()[0]["region"], "north-america")  # nothing saved until Submit
         self.submit(modal["data"]["custom_id"], ONLINE_DETAILS)
         [saved] = self.events()
-        self.assertEqual((saved["region"], saved["host_discord_id"], saved["host_name"]), ("asia", HOST, "Melty NA"))
+        self.assertEqual((saved["region"], saved["organizer_discord_id"], saved["organizer_name"]), ("asia", OTHER, "Melty Asia"))
 
-    def test_changing_online_to_major_switches_the_modal_and_looks_up_dates(self):
+    def test_an_online_event_keeps_its_organizer_when_none_is_given(self):
+        self.add()
+        self.edit(details={**ONLINE_DETAILS, "name": "Melty Tuesdays"})
+        [saved] = self.events()
+        self.assertEqual((saved["organizer_discord_id"], saved["organizer_name"]), (NAMED, "Melty NA"))
+
+    def test_changing_online_to_major_switches_the_modal_drops_the_organizer_and_looks_up_dates(self):
         self.add()
         modal, response = self.edit({"type": "major"}, {"name": "Melty Major", "event_url": MAJOR_DETAILS["event_url"]})
         self.assertEqual(list(modal_fields(modal)), ["name", "event_url", "description", "community_url"])
@@ -487,8 +526,20 @@ class TestEdit(EventTestCase):
         self.assertEqual(response["data"]["content"], bot_messages.SAVING)
         [saved] = self.events()
         self.assertEqual(saved["type"], "major")
-        self.assertNotIn("frequency", saved)
-        self.assertEqual(len(self.queued()), 1)
+        for absent in ("frequency", *ORGANIZER_FIELDS):
+            self.assertNotIn(absent, saved)
+        [job] = self.queued()
+        self.assertNotIn(bot_messages.ORGANIZER_NOT_LISTED, job["details"]["tail"])
+
+    def test_an_organizer_given_when_editing_a_major_is_not_saved_and_the_reply_says_so(self):
+        self.add("regional", details={**MAJOR_DETAILS, "event_url": "https://challonge.com/abc"})
+        _, response = self.edit({"region": "asia"}, {**MAJOR_DETAILS, "event_url": "https://challonge.com/abc"},
+                                organizer=NAMED)
+        self.assertIn(bot_messages.ORGANIZER_NOT_LISTED, response["data"]["content"])
+        [saved] = self.events()
+        self.assertEqual(saved["region"], "asia")
+        for absent in ORGANIZER_FIELDS:
+            self.assertNotIn(absent, saved)
 
     def test_changing_major_to_online_drops_the_dates(self):
         self.add("major")
@@ -496,12 +547,22 @@ class TestEdit(EventTestCase):
                                UpdateExpression="SET start_at = :s, end_at = :e",
                                ExpressionAttributeValues={":s": START_AT, ":e": END_AT})
         self.queued()
-        modal, response = self.edit({"type": "online"}, ONLINE_DETAILS)
+        modal, response = self.edit({"type": "online"}, ONLINE_DETAILS, organizer=NAMED)
         self.assertEqual(modal["data"]["title"], "Edit online event")
         [saved] = self.events()
         self.assertEqual((saved["type"], saved["frequency"]), ("online", "Every Monday"))
+        self.assertEqual((saved["organizer_discord_id"], saved["organizer_name"]), (NAMED, "Melty NA"))
         self.assertNotIn("start_at", saved)
         self.assertNotIn("end_at", saved)
+
+    def test_changing_major_to_online_without_an_organizer_changes_nothing(self):
+        self.add("major")
+        before = self.items()
+        response = self.run_command("event-edit", {"event": self.ref(), "type": "online"})
+        self.assertEqual(response["type"], DiscordCallbackType.MESSAGE_WITH_SOURCE)
+        self.assertEqual(response["data"]["content"], bot_messages.ORGANIZER_REQUIRED)
+        self.assert_private(response)
+        self.assertEqual(self.items(), before)
 
     def _major_with_dates(self):
         self.add("major")
@@ -554,6 +615,57 @@ class TestEdit(EventTestCase):
                 response = self.run_command("event-edit", {"event": self.ref(), **options})
                 self.assertEqual(response["type"], DiscordCallbackType.MESSAGE_WITH_SOURCE)
         self.assertEqual(self.items(), before)
+
+
+class TestLegacyItems(EventTestCase):
+    """Items Teatime 1.1.1 wrote: the owner in `organizer_id`, a `host_*` pair
+    on every type, and no `owner_id`. Ownership comes from the key, so they
+    work as they are; the old attributes are ignored and gone on the next save."""
+    def put_legacy(self, event_type, event_id, owner=ORGANIZER, **extra):
+        item = {"PK": f"ORG#d{owner}", "SK": f"EVENT#{event_id}", "event_id": event_id,
+                "organizer_id": f"d{owner}", "type": event_type, "region": "north-america",
+                "name": f"Legacy {event_type}", "host_discord_id": owner, "host_name": "Old Host",
+                "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", **extra}
+        self.table.put_item(Item=item)
+        return f"d{owner}|{event_id}"
+
+    def test_the_owner_lists_picks_and_removes_them(self):
+        ref = self.put_legacy("online", "old001", frequency="Weekly")
+        self.assertIn("- Legacy online (North America, Online): Weekly", self.run_command("event-list", {})["data"]["content"])
+        choices = bot.process_input_autocomplete(autocomplete("event-edit", "event", ""), self.aws)["data"]["choices"]
+        self.assertEqual([c["value"] for c in choices], [ref])
+        self.assertEqual(self.press(f"event-remove|{ref}")["data"]["content"], "Removed Legacy online.")
+
+    def test_someone_else_still_cannot_touch_them(self):
+        ref = self.put_legacy("online", "old001", owner=OTHER, frequency="Weekly")
+        before = self.items()
+        for response in (self.run_command("event-edit", {"event": ref}), self.press(f"event-remove|{ref}")):
+            self.assertEqual(response["data"]["content"], bot_messages.EVENT_NOT_FOUND)
+        self.assertEqual(self.items(), before)
+
+    def test_an_online_one_needs_an_organizer_before_it_can_be_edited(self):
+        ref = self.put_legacy("online", "old001", frequency="Weekly")
+        before = self.items()
+        for response in (self.run_command("event-edit", {"event": ref}), self.press(f"event-details|{ref}")):
+            self.assertEqual(response["data"]["content"], bot_messages.ORGANIZER_REQUIRED)
+        self.assertEqual(self.items(), before)
+        modal = self.run_command("event-edit", {"event": ref}, organizer=NAMED)
+        self.submit(modal["data"]["custom_id"], ONLINE_DETAILS)
+        [saved] = self.events()
+        self.assertEqual((saved["owner_id"], saved["organizer_discord_id"], saved["organizer_name"]),
+                         (f"d{ORGANIZER}", NAMED, "Melty NA"))
+        for gone in LEGACY_FIELDS:
+            self.assertNotIn(gone, saved)
+
+    def test_a_major_saves_without_its_old_host(self):
+        ref = self.put_legacy("major", "old002", event_url="https://challonge.com/abc")
+        modal = self.run_command("event-edit", {"event": ref})
+        response = self.submit(modal["data"]["custom_id"], {**MAJOR_DETAILS, "event_url": "https://challonge.com/abc"})
+        self.assertNotIn("Old Host", response["data"]["content"])
+        [saved] = self.events()
+        self.assertEqual(saved["owner_id"], f"d{ORGANIZER}")
+        for gone in (*LEGACY_FIELDS, *ORGANIZER_FIELDS):
+            self.assertNotIn(gone, saved)
 
 
 class TestRemoveAndList(EventTestCase):

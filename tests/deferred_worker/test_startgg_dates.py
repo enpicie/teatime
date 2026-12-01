@@ -15,8 +15,8 @@ import worker_startgg_api
 ORG, EVENT_ID = "d100000000000000001", "k7q2mz"
 URL = "https://www.start.gg/tournament/frosty-faustings-xix-2027"
 DETAILS = {
-    "organizer_id": ORG, "event_id": EVENT_ID, "event_url": URL, "slug": "frosty-faustings-xix-2027",
-    "head": "Saved: Frosty Faustings XIX (North America, Major)\nHosted by Melty NA",
+    "owner_id": ORG, "event_id": EVENT_ID, "event_url": URL, "slug": "frosty-faustings-xix-2027",
+    "head": "Saved: Frosty Faustings XIX (North America, Major)",
     "tail": "It's on the events page: https://<site>/events/",
     "components": [{"type": 1, "components": [{"type": 2, "custom_id": f"event-details|{ORG}|{EVENT_ID}"}]}],
 }
@@ -50,7 +50,7 @@ class TestStartggDates(unittest.TestCase):
             BillingMode="PAY_PER_REQUEST",
         )
         self.table.put_item(Item={"PK": f"ORG#{ORG}", "SK": f"EVENT#{EVENT_ID}", "event_id": EVENT_ID,
-                                  "organizer_id": ORG, "type": "major", "name": "Frosty Faustings XIX", "event_url": URL})
+                                  "owner_id": ORG, "type": "major", "name": "Frosty Faustings XIX", "event_url": URL})
         boto3.client("secretsmanager", region_name="us-east-1").create_secret(
             Name="test-startgg-secret", SecretString="startgg-test-token")
         # The token and client are cached per Lambda container; start each test cold.
@@ -75,8 +75,8 @@ class TestStartggDates(unittest.TestCase):
         saved = self.saved()
         self.assertEqual((saved["start_at"], saved["end_at"]), ("2027-02-14T15:00:00Z", "2027-02-17T05:00:00Z"))
         self.assertEqual(result["content"],
-                         "Saved: Frosty Faustings XIX (North America, Major)\n"
-                         f"Hosted by Melty NA · <t:{_ts(2027, 2, 14, 15)}:f> to <t:{_ts(2027, 2, 17, 5)}:f>\n"
+                         "Saved: Frosty Faustings XIX (North America, Major)"
+                         f" · <t:{_ts(2027, 2, 14, 15)}:f> to <t:{_ts(2027, 2, 17, 5)}:f>\n"
                          "It's on the events page: https://<site>/events/")
         self.assertEqual(result["components"], DETAILS["components"])
 
@@ -94,7 +94,7 @@ class TestStartggDates(unittest.TestCase):
                 result = self.run_job()
                 saved = self.saved()
                 self.assertEqual((saved["start_at"], saved["end_at"]), ("2027-02-14T15:00:00Z", "2027-02-14T15:00:00Z"))
-                self.assertIn(f"Hosted by Melty NA · <t:{_ts(2027, 2, 14, 15)}:f>\n", result["content"])
+                self.assertIn(f"(North America, Major) · <t:{_ts(2027, 2, 14, 15)}:f>\n", result["content"])
 
     def test_failed_lookups_save_nothing_and_say_why(self):
         cases = {

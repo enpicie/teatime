@@ -148,13 +148,20 @@ Error handling:
 
 | Command | Does |
 |---|---|
-| `/event-add type region [host]` | Opens the form for that type; Submit saves |
-| `/event-edit event [type] [region] [host]` | Opens the event's form pre-filled; a new type, region or host is saved on Submit |
+| `/event-add type region [organizer]` | Opens the form for that type; Submit saves |
+| `/event-edit event [type] [region] [organizer]` | Opens the event's form pre-filled; a new type, region or organizer is saved on Submit |
 | `/event-remove event` | Asks first, with Remove and Cancel buttons |
 | `/event-list` | The caller's events |
+| `/help` | What each command does; answers anyone, with no role check, and changes nothing |
 
-`type` is Online, Major or Regional; `region` is one of the site's five tabs;
-`host` is a Discord user and defaults to whoever runs the command. The form
+`type` is Online, Major or Regional; `region` is one of the site's five tabs.
+`organizer` is a Discord user with no default, shown on the events page.
+An online event must have one: `/event-add type:Online` without it, or an
+`/event-edit` that would leave an online event without one, gets a private
+reply saying so and opens no form. An online event keeps its organizer when
+`/event-edit` leaves the option out. Majors and regionals have no organizer:
+one given is not saved (the reply says so), and switching an event to major or
+regional drops its organizer. The form
 (design: meltysite's `docs/events-design.md`, section 4.1):
 
 | Online ("New online event") | Major or regional ("New major" / "New regional") |
@@ -180,7 +187,7 @@ Access, checked on every command, button and form:
    interaction, so this needs no bot token. A DM has no roles and is refused.
 2. **Ownership.** Edit, remove and the buttons act only on the caller's own
    events, and each save checks again. The `event` option lists only those.
-   Naming someone as host gives them no rights.
+   Naming someone as organizer gives them no rights.
 3. **Admin.** Ids in `ADMIN_DISCORD_IDS` edit and remove any event, see every
    event in the `event` list, and pass step 1 without the role.
 
@@ -198,19 +205,24 @@ There's one DynamoDB table (`teatime-data-prod`) with on-demand billing:
 
 | PK | SK | Holds |
 |---|---|---|
-| `ORG#<organizer_id>` | `EVENT#<event_id>` | one of that organizer's events |
+| `ORG#<owner_id>` | `EVENT#<event_id>` | one of that owner's events |
 
-An event has `event_id`, `organizer_id`, `type`, `region`, `name`,
-`host_discord_id`, `host_name`, then `frequency` (online) or `start_at` and
-`end_at` (major, regional; UTC ISO 8601 such as `2027-02-14T15:00:00Z`, straight
+An event has `event_id`, `owner_id` (who posted it), `type`, `region`, `name`,
+then `organizer_discord_id`, `organizer_name` and `frequency` (online) or
+`start_at` and `end_at` (major, regional; UTC ISO 8601 such as `2027-02-14T15:00:00Z`, straight
 from start.gg's `startAt` and `endAt`; with no `endAt`, `end_at` is `start_at`),
 and optional `description`,
 `event_url` and `community_url`, plus `created_at` and `updated_at`
 ([models/event.py](./src/database/models/event.py)).
 
-An organizer who arrives through the bot has `organizer_id` = `d<discord user
-id>`. Ownership comes from the key: every write touches only records under one
-organizer's `PK`. [src/database/](./src/database/) holds the access functions
+Someone who posts through the bot has `owner_id` = `d<discord user id>`.
+Ownership comes from the key, never an attribute: every write touches only
+records under one owner's `PK`, and the owner is read back from the `PK`.
+Events saved by 1.1.1 and earlier carry the owner as `organizer_id` and a
+`host_*` pair; they work unchanged, and the next save rewrites them without
+those (an online one needs `organizer` before it can be edited).
+
+[src/database/](./src/database/) holds the access functions
 and dataclass models. Each model has a `Keys` class, fields with `db_key`
 metadata, and `from_dynamodb`. Test against a fake table with `moto`
 (`mock_aws`), started in `setUp` as

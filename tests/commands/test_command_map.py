@@ -3,6 +3,8 @@ sends to Discord, so these catch registration failures before a deploy does."""
 import re
 import unittest
 
+from discord import AppCommandOptionType
+
 import commands.command_map as command_map
 import constants
 
@@ -70,11 +72,24 @@ class TestCommandMap(unittest.TestCase):
                 self.assertTrue(callable(handler))
                 self.assertNotIn(constants.CUSTOM_ID_SEPARATOR, prefix)
 
-    def test_the_event_commands_are_the_only_commands(self):
+    def test_the_commands_are_the_event_commands_and_help(self):
         self.assertEqual(
             set(command_map.command_map),
-            {"event-add", "event-edit", "event-remove", "event-list"},
+            {"event-add", "event-edit", "event-remove", "event-list", "help"},
         )
+
+    def test_organizer_is_an_optional_user_option_on_add_and_edit(self):
+        for name in ("event-add", "event-edit"):
+            options = {p.name: p.to_dict() for p in command_map.command_map[name]["params"]}
+            with self.subTest(command=name):
+                self.assertNotIn("host", options)
+                organizer = options["organizer"]
+                self.assertEqual((organizer["type"], organizer["required"]), (AppCommandOptionType.user.value, False))
+                self.assertIn("required for online events", organizer["description"])
+                self.assertIn("not used for majors and regionals", organizer["description"])
+
+    def test_help_takes_no_options(self):
+        self.assertEqual(command_map.command_map["help"]["params"], [])
 
 
 if __name__ == "__main__":

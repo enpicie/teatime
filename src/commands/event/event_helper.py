@@ -34,7 +34,7 @@ NAME_MAX = 80
 FREQUENCY_MAX = 60
 DESCRIPTION_MAX = 500
 LINK_MAX = 200
-HOST_NAME_MAX = 80
+ORGANIZER_NAME_MAX = 80
 
 # Modal field custom_ids, which are also the Event attribute names they fill.
 NAME = "name"
@@ -56,11 +56,11 @@ CANCEL_BUTTON = "event-cancel"
 CUSTOM_ID_MAX = 100  # Discord's limit
 
 # Short codes keep a modal's custom_id, which carries the pending type,
-# region and host, under Discord's 100 characters.
+# region and organizer, under Discord's 100 characters.
 _TYPE_CODES = {ONLINE: "o", MAJOR: "m", REGIONAL: "r"}
 _REGION_CODES = {region: str(i) for i, region in enumerate(REGIONS)}
 
-_ORGANIZER_ID_PATTERN = re.compile(r"^[A-Za-z0-9]{1,40}$")
+_OWNER_ID_PATTERN = re.compile(r"^[A-Za-z0-9]{1,40}$")
 _EVENT_ID_PATTERN = re.compile(r"^[a-z0-9]{1,20}$")
 _DISCORD_ID_PATTERN = re.compile(r"^\d{1,20}$")
 _STARTGG_SLUG_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -88,7 +88,7 @@ def check_type(value: Optional[str]) -> str:
 
 def check_discord_id(value: Optional[str]) -> str:
     if not isinstance(value, str) or not _DISCORD_ID_PATTERN.match(value):
-        raise EventInputError("Pick the host from the list of server members.")
+        raise EventInputError("Pick the organizer from the list of server members.")
     return value
 
 
@@ -106,9 +106,9 @@ def clean_text(value: Optional[str], keep_newlines: bool = False) -> str:
         return value.strip()
     return " ".join(value.split())
 
-def check_host_name(value: Optional[str]) -> str:
-    """The host's display name as stored: plain text, cut to its cap."""
-    return clean_text(value)[:HOST_NAME_MAX]
+def check_organizer_name(value: Optional[str]) -> str:
+    """The organizer's display name as stored: plain text, cut to its cap."""
+    return clean_text(value)[:ORGANIZER_NAME_MAX]
 
 def check_link(value: str) -> Tuple[Optional[str], Optional[str]]:
     """Returns (link, None) if the link is allowed, (None, reason) if it isn't,
@@ -203,28 +203,39 @@ def split_custom_id(custom_id: str, count: int) -> List[str]:
         raise EventInputError("That button or form has expired, so I changed nothing. Run the command again.")
     return parts
 
-def build_event_ref(organizer_id: str, event_id: str) -> str:
-    """How an event is named in pick lists and custom_ids: "<organizer_id>|<event_id>"."""
-    return build_custom_id(organizer_id, event_id)
+def build_event_ref(owner_id: str, event_id: str) -> str:
+    """How an event is named in pick lists and custom_ids: "<owner_id>|<event_id>"."""
+    return build_custom_id(owner_id, event_id)
 
-def parse_event_ref(organizer_id: Optional[str], event_id: Optional[str]) -> Optional[Tuple[str, str]]:
-    if organizer_id and event_id and _ORGANIZER_ID_PATTERN.match(organizer_id) and _EVENT_ID_PATTERN.match(event_id):
-        return organizer_id, event_id
+def parse_event_ref(owner_id: Optional[str], event_id: Optional[str]) -> Optional[Tuple[str, str]]:
+    if owner_id and event_id and _OWNER_ID_PATTERN.match(owner_id) and _EVENT_ID_PATTERN.match(event_id):
+        return owner_id, event_id
     return None
 
 def build_pending_custom_id(prefix: str, ref: Optional[str], event_type: str, region: str,
-                            host_id: str, host_name: str) -> str:
-    """A modal's custom_id: prefix, [event ref,] type, region, host id, host
-    name. The host name goes last and is trimmed so the whole fits Discord's limit."""
-    head = [prefix] + ([ref] if ref else []) + [_TYPE_CODES[event_type], _REGION_CODES[region], host_id]
+                            organizer: Optional[Tuple[str, str]]) -> str:
+    """A modal's custom_id: prefix, [event ref,] type, region, organizer id,
+    organizer name. An online event carries its organizer, the name last and
+    trimmed so the whole fits Discord's limit. A major or regional lists no
+    organizer: it carries only the id of one that was given, so the save reply
+    can say it was left out, and never a name."""
+    organizer_discord_id, organizer_name = organizer or ("", "")
+    if event_type != ONLINE:
+        organizer_name = ""
+    head = [prefix] + ([ref] if ref else []) + [_TYPE_CODES[event_type], _REGION_CODES[region], organizer_discord_id]
     custom_id = build_custom_id(*head, "")
-    return custom_id + host_name[:CUSTOM_ID_MAX - len(custom_id)]
+    return custom_id + organizer_name[:CUSTOM_ID_MAX - len(custom_id)]
 
-def parse_pending(type_code: str, region_code: str, host_id: str, host_name: str) -> Tuple[str, str, str, str]:
-    """Reads back (type, region, host id, host name), checking each again."""
-    event_type = next((t for t, code in _TYPE_CODES.items() if code == type_code), None)
-    region = next((r for r, code in _REGION_CODES.items() if code == region_code), None)
-    return check_type(event_type), check_region(region), check_discord_id(host_id), check_host_name(host_name)
+def parse_pending(type_code: str, region_code: str, organizer_discord_id: str,
+                  organizer_name: str) -> Tuple[str, str, Optional[Tuple[str, str]], bool]:
+    """Reads back (type, region, organizer, organizer left out), checking each
+    again. An online event must have an organizer; a major or regional never
+    keeps one, and "left out" says one was given anyway."""
+    event_type = check_type(next((t for t, code in _TYPE_CODES.items() if code == type_code), None))
+    region = check_region(next((r for r, code in _REGION_CODES.items() if code == region_code), None))
+    if event_type != ONLINE:
+        return event_type, region, None, bool(organizer_discord_id)
+    return event_type, region, (check_discord_id(organizer_discord_id), check_organizer_name(organizer_name)), False
 
 
 ##########################################
@@ -246,9 +257,12 @@ def describe_dates(start_at: str, end_at: Optional[str]) -> str:
     return when(start_at)
 
 def saved_head(event: Event) -> str:
-    """The first lines of a save reply. The worker adds the dates to the last line."""
-    return (f"Saved: {event.name} ({REGIONS.get(event.region, event.region)}, {TYPES.get(event.event_type, event.event_type)})\n"
-            f"Hosted by {event.host_name}")
+    """The first lines of a save reply: the event, then its organizer if it
+    has one (only online events do). The worker adds the dates to the last line."""
+    head = f"Saved: {event.name} ({REGIONS.get(event.region, event.region)}, {TYPES.get(event.event_type, event.event_type)})"
+    if event.organizer_name:
+        head += f"\nOrganized by {event.organizer_name}"
+    return head
 
 def saved_tail(notes: List[str]) -> str:
     return "\n".join([f"It's on the events page: {constants.EVENTS_PAGE_URL}", *notes])
@@ -316,12 +330,12 @@ def _button(label: str, custom_id: str, style: int) -> dict:
 
 def edit_details_buttons(event: Event) -> List[dict]:
     """One action row holding the Edit details button for this event."""
-    ref = build_event_ref(event.organizer_id, event.event_id)
+    ref = build_event_ref(event.owner_id, event.event_id)
     return [{"type": 1, "components": [_button("Edit details", build_custom_id(EDIT_DETAILS_BUTTON, ref), 2)]}]
 
 def remove_buttons(event: Event) -> List[dict]:
     """One action row holding Remove (danger) and Cancel."""
-    ref = build_event_ref(event.organizer_id, event.event_id)
+    ref = build_event_ref(event.owner_id, event.event_id)
     return [{"type": 1, "components": [
         _button("Remove", build_custom_id(REMOVE_BUTTON, ref), 4),
         _button("Cancel", CANCEL_BUTTON, 2),

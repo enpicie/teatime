@@ -18,8 +18,8 @@ def _region(required: bool) -> CommandParam:
     return CommandParam(name="region", description="Which region tab it shows under",
                         param_type=AppCommandOptionType.string, required=required, choices=_REGION_CHOICES)
 
-def _host(description: str) -> CommandParam:
-    return CommandParam(name="host", description=description,
+def _organizer(description: str) -> CommandParam:
+    return CommandParam(name="organizer", description=description,
                         param_type=AppCommandOptionType.user, required=False, choices=None)
 
 
@@ -27,12 +27,12 @@ event_commands_mapping: CommandMapping = {
     "event-add": {
         "function": event_commands.add,
         "description": "Add an event to the events page (opens a form for the details)",
-        "params": [_type(True), _region(True), _host("Who hosts it (leave out if it's you)")],
+        "params": [_type(True), _region(True), _organizer("Who organizes it: required for online events, not used for majors and regionals")],
     },
     "event-edit": {
         "function": event_commands.edit,
-        "description": "Edit one of your events (opens its form; type, region and host change on Submit)",
-        "params": [EVENT_PARAM, _type(False), _region(False), _host("New host (leave out to keep the current one)")],
+        "description": "Edit one of your events (opens its form; type, region and organizer change on Submit)",
+        "params": [EVENT_PARAM, _type(False), _region(False), _organizer("New organizer: required for online events, not used for majors and regionals")],
     },
     "event-remove": {
         "function": event_commands.remove,

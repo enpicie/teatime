@@ -62,7 +62,7 @@ def handle_startgg_dates(details: dict, aws_services: AWSServices) -> dict:
 
     try:
         aws_services.dynamodb_table.update_item(
-            Key={"PK": PK_ORG_PREFIX + details["organizer_id"], "SK": SK_EVENT_PREFIX + details["event_id"]},
+            Key={"PK": PK_ORG_PREFIX + details["owner_id"], "SK": SK_EVENT_PREFIX + details["event_id"]},
             UpdateExpression="SET start_at = :start, end_at = :end, updated_at = :now",
             # Only the event this lookup was for: still there, still on this link.
             ConditionExpression="attribute_exists(PK) AND event_url = :url",

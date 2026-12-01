@@ -6,8 +6,8 @@ from database.models.event import MAJOR, ONLINE, REGIONAL, Event
 
 
 def _event(event_type=ONLINE, **kwargs) -> Event:
-    fields = dict(event_id="k7q2mz", organizer_id="d1", event_type=event_type, region="north-america",
-                  name="Melty Mondays", host_discord_id="1", host_name="Melty NA")
+    fields = dict(event_id="k7q2mz", owner_id="d1", event_type=event_type, region="north-america",
+                  name="Melty Mondays")
     fields.update(kwargs)
     return Event(**fields)
 
@@ -103,17 +103,49 @@ class TestTextFields(unittest.TestCase):
 class TestCustomIds(unittest.TestCase):
     def test_longest_pending_custom_id_fits_discords_limit_and_reads_back(self):
         ref = event_helper.build_event_ref("d" + "9" * 20, "abcdef")
-        custom_id = event_helper.build_pending_custom_id(event_helper.EDIT_MODAL, ref, REGIONAL, "latam-north",
-                                                         "9" * 20, "N" * 32)
+        custom_id = event_helper.build_pending_custom_id(event_helper.EDIT_MODAL, ref, ONLINE, "latam-north",
+                                                         ("9" * 20, "N" * 32))
         self.assertLessEqual(len(custom_id), 100)
-        organizer_id, event_id, *pending = event_helper.split_custom_id(custom_id, 6)
-        event_type, region, host_id, host_name = event_helper.parse_pending(*pending)
-        self.assertEqual((organizer_id, event_id, event_type, region, host_id), ("d" + "9" * 20, "abcdef", REGIONAL, "latam-north", "9" * 20))
-        self.assertTrue(host_name.startswith("N"))
+        owner_id, event_id, *pending = event_helper.split_custom_id(custom_id, 6)
+        event_type, region, (organizer_discord_id, organizer_name), left_out = event_helper.parse_pending(*pending)
+        self.assertEqual((owner_id, event_id, event_type, region, organizer_discord_id, left_out),
+                         ("d" + "9" * 20, "abcdef", ONLINE, "latam-north", "9" * 20, False))
+        self.assertTrue(organizer_name.startswith("N"))
 
-    def test_a_long_host_name_is_trimmed_to_fit(self):
-        custom_id = event_helper.build_pending_custom_id(event_helper.NEW_MODAL, None, ONLINE, "asia", "1", "x" * 200)
+    def test_a_long_organizer_name_is_trimmed_to_fit(self):
+        custom_id = event_helper.build_pending_custom_id(event_helper.NEW_MODAL, None, ONLINE, "asia", ("1", "x" * 200))
         self.assertEqual(len(custom_id), 100)
+
+    def test_a_major_or_regional_carries_no_organizer_only_whether_one_was_given(self):
+        for event_type in (MAJOR, REGIONAL):
+            with self.subTest(event_type=event_type):
+                given = event_helper.build_pending_custom_id(event_helper.NEW_MODAL, None, event_type, "asia", ("1", "Melty NA"))
+                self.assertNotIn("Melty", given)
+                self.assertEqual(event_helper.parse_pending(*event_helper.split_custom_id(given, 4)),
+                                 (event_type, "asia", None, True))
+                none = event_helper.build_pending_custom_id(event_helper.NEW_MODAL, None, event_type, "asia", None)
+                self.assertEqual(event_helper.parse_pending(*event_helper.split_custom_id(none, 4)),
+                                 (event_type, "asia", None, False))
+
+    def test_an_online_event_must_carry_an_organizer(self):
+        custom_id = event_helper.build_pending_custom_id(event_helper.NEW_MODAL, None, ONLINE, "asia", None)
+        with self.assertRaises(EventInputError):
+            event_helper.parse_pending(*event_helper.split_custom_id(custom_id, 4))
+
+
+class TestEventRecord(unittest.TestCase):
+    def test_the_owner_comes_from_the_key_whatever_the_attributes_say(self):
+        # An item written before the rename carries `organizer_id` and `host_*`, and no `owner_id`.
+        legacy = {"PK": "ORG#d1", "SK": "EVENT#k7q2mz", "event_id": "k7q2mz", "organizer_id": "d2",
+                  "type": ONLINE, "region": "asia", "name": "Melty Mondays",
+                  "host_discord_id": "1", "host_name": "Melty NA", "frequency": "Weekly"}
+        event = Event.from_dynamodb(legacy)
+        self.assertEqual(event.owner_id, "d1")
+        self.assertEqual((event.organizer_discord_id, event.organizer_name), (None, None))
+        stored = event.to_dynamodb()
+        self.assertEqual(stored["owner_id"], "d1")
+        for gone in ("organizer_id", "host_discord_id", "host_name", "organizer_discord_id", "organizer_name"):
+            self.assertNotIn(gone, stored)
 
 
 class TestDescriptions(unittest.TestCase):

@@ -4,9 +4,13 @@ Each handler is the same short flow: the role check, the ownership check where
 an event is named, the input rules, then one DynamoDB read or write. A major
 or regional with a start.gg link also hands the date lookup to the deferred
 worker, which edits the "Saving…" reply into the result.
+
+An online event has an organizer, the person the page shows; a major or
+regional has none. The organizer is shown only and gives no rights: the
+owner, who may change the event, is whoever posted it (the key).
 """
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Optional, Tuple
 
 import commands.event.event_helper as event_helper
 import constants
@@ -30,35 +34,40 @@ _DISCORD_MESSAGE_MAX = 2000
 def _timestamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-def _caller_organizer_id(event: DiscordEvent) -> str:
-    return db_helper.build_discord_organizer_id(event.get_user_id())
+def _caller_owner_id(event: DiscordEvent) -> str:
+    return db_helper.build_discord_owner_id(event.get_user_id())
 
-def _get_modifiable_event_or_fail(config: BotConfig, event: DiscordEvent, organizer_id: Optional[str],
+def _get_modifiable_event_or_fail(config: BotConfig, event: DiscordEvent, owner_id: Optional[str],
                                   event_id: Optional[str], aws_services: AWSServices) -> Event | ResponseMessage:
     """Layers 2 and 3, checked on every edit, remove and button: the event
     must exist and be the caller's, unless the caller is an admin. Someone
     else's event reads the same as a missing one."""
-    ref = event_helper.parse_event_ref(organizer_id, event_id)
+    ref = event_helper.parse_event_ref(owner_id, event_id)
     if ref is None or not permissions_helper.can_modify(config, event, ref[0]):
         return ResponseMessage(content=bot_messages.EVENT_NOT_FOUND)
     return db_helper.get_event_or_fail(ref[0], ref[1], aws_services.dynamodb_table)
 
 def _get_picked_event_or_fail(config: BotConfig, event: DiscordEvent, aws_services: AWSServices) -> Event | ResponseMessage:
-    """The event named by the `event` option ("<organizer_id>|<event_id>")."""
+    """The event named by the `event` option ("<owner_id>|<event_id>")."""
     picked = (event.get_command_input_value("event") or "").split(constants.CUSTOM_ID_SEPARATOR)
     if len(picked) != 2:
         return ResponseMessage(content=bot_messages.EVENT_NOT_FOUND)
     return _get_modifiable_event_or_fail(config, event, picked[0], picked[1], aws_services)
 
-def _host_option(event: DiscordEvent) -> Optional[tuple]:
-    """(host id, host name) from the `host` user option, or None if it's left out."""
-    host_id = event.get_command_input_value("host")
-    if host_id is None:
+def _organizer_option(event: DiscordEvent) -> Optional[Tuple[str, str]]:
+    """(organizer id, organizer name) from the `organizer` user option, or None if it's left out."""
+    organizer_discord_id = event.get_command_input_value("organizer")
+    if organizer_discord_id is None:
         return None
-    host_name = event.get_resolved_display_name(host_id)
-    if host_name is None:
-        raise event_helper.EventInputError("Pick the host from the list of server members.")
-    return event_helper.check_discord_id(host_id), host_name
+    organizer_name = event.get_resolved_display_name(organizer_discord_id)
+    if organizer_name is None:
+        raise event_helper.EventInputError("Pick the organizer from the list of server members.")
+    return event_helper.check_discord_id(organizer_discord_id), organizer_name
+
+def _saved_organizer(saved: Event) -> Optional[Tuple[str, str]]:
+    if saved.organizer_discord_id and saved.organizer_name:
+        return saved.organizer_discord_id, saved.organizer_name
+    return None
 
 def _saved_reply(saved: Event, notes: list) -> ResponseMessage:
     return ResponseMessage(
@@ -73,7 +82,7 @@ def _reply_after_save(event: DiscordEvent, aws_services: AWSServices, saved: Eve
     if not needs_dates:
         return _saved_reply(saved, notes)
     details = {
-        "organizer_id": saved.organizer_id,
+        "owner_id": saved.owner_id,
         "event_id": saved.event_id,
         "event_url": saved.event_url,
         "slug": event_helper.startgg_slug(saved.event_url),
@@ -99,13 +108,17 @@ def add(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage | Mod
         return config
     event_type = event_helper.check_type(event.get_command_input_value("type"))
     region = event_helper.check_region(event.get_command_input_value("region"))
-    host_id, host_name = _host_option(event) or (event.get_user_id(), event.get_display_name())
-    custom_id = event_helper.build_pending_custom_id(event_helper.NEW_MODAL, None, event_type, region, host_id, host_name)
+    organizer = _organizer_option(event)
+    if event_type == ONLINE and organizer is None:
+        return ResponseMessage(content=bot_messages.ORGANIZER_REQUIRED)
+    custom_id = event_helper.build_pending_custom_id(event_helper.NEW_MODAL, None, event_type, region, organizer)
     return event_helper.build_event_modal(custom_id, event_type)
 
 def edit(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage | ModalResponse:
-    """/event-edit: opens the pre-filled modal. Any type, region or host given
-    is saved with the modal's Submit; a new type switches the modal's fields."""
+    """/event-edit: opens the pre-filled modal. Any type, region or organizer
+    given is saved with the modal's Submit; a new type switches the modal's
+    fields. An online event keeps its organizer unless a new one is given;
+    one that would be left without one opens no modal."""
     config = permissions_helper.verify_organizer_or_fail(event)
     if isinstance(config, ResponseMessage):
         return config
@@ -116,12 +129,17 @@ def edit(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage | Mo
     event_type = event_helper.check_type(new_type) if new_type is not None else saved.event_type
     new_region = event.get_command_input_value("region")
     region = event_helper.check_region(new_region) if new_region is not None else saved.region
-    host_id, host_name = _host_option(event) or (saved.host_discord_id, saved.host_name)
-    return _edit_modal(saved, event_type, region, host_id, host_name)
+    organizer = _organizer_option(event)
+    if event_type == ONLINE:
+        organizer = organizer or _saved_organizer(saved)
+    return _edit_modal(saved, event_type, region, organizer)
 
-def _edit_modal(saved: Event, event_type: str, region: str, host_id: str, host_name: str) -> ModalResponse:
-    ref = event_helper.build_event_ref(saved.organizer_id, saved.event_id)
-    custom_id = event_helper.build_pending_custom_id(event_helper.EDIT_MODAL, ref, event_type, region, host_id, host_name)
+def _edit_modal(saved: Event, event_type: str, region: str,
+                organizer: Optional[Tuple[str, str]]) -> ModalResponse | ResponseMessage:
+    if event_type == ONLINE and organizer is None:
+        return ResponseMessage(content=bot_messages.ORGANIZER_REQUIRED)
+    ref = event_helper.build_event_ref(saved.owner_id, saved.event_id)
+    custom_id = event_helper.build_pending_custom_id(event_helper.EDIT_MODAL, ref, event_type, region, organizer)
     return event_helper.build_event_modal(custom_id, event_type, event=saved)
 
 def remove(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage:
@@ -139,7 +157,7 @@ def list_events(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessa
     config = permissions_helper.verify_organizer_or_fail(event)
     if isinstance(config, ResponseMessage):
         return config
-    events = db_helper.get_events_for_organizer(_caller_organizer_id(event), aws_services.dynamodb_table)
+    events = db_helper.get_events_for_owner(_caller_owner_id(event), aws_services.dynamodb_table)
     if not events:
         return ResponseMessage(content=bot_messages.NO_EVENTS)
     lines = [event_helper.describe_list_line(e) for e in sorted(events, key=lambda e: e.name.lower())]
@@ -153,48 +171,56 @@ def list_events(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessa
 # Modal submits                          #
 ##########################################
 def submit_new(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage:
-    """The new-event modal. Type, region and host ride in the custom_id and are checked again."""
+    """The new-event modal. Type, region and organizer ride in the custom_id and are checked again."""
     config = permissions_helper.verify_organizer_or_fail(event)
     if isinstance(config, ResponseMessage):
         return config
-    event_type, region, host_id, host_name = event_helper.parse_pending(*event_helper.split_custom_id(event.get_custom_id(), 4))
+    pending = event_helper.parse_pending(*event_helper.split_custom_id(event.get_custom_id(), 4))
+    event_type, region, organizer, organizer_left_out = pending
     fields, notes = event_helper.check_text_fields(event.get_modal_values(), event_type)
-    organizer_id = _caller_organizer_id(event)
+    if organizer_left_out:
+        notes.append(bot_messages.ORGANIZER_NOT_LISTED)
+    owner_id = _caller_owner_id(event)
+    organizer_discord_id, organizer_name = organizer or (None, None)
     now = _timestamp()
     new_event = Event(
         event_id=event_helper.new_event_id(),
-        organizer_id=organizer_id,
+        owner_id=owner_id,
         event_type=event_type,
         region=region,
-        host_discord_id=host_id,
-        host_name=host_name,
+        organizer_discord_id=organizer_discord_id,
+        organizer_name=organizer_name,
         created_at=now,
         updated_at=now,
         **fields,
     )
     table = aws_services.dynamodb_table
     db_helper.put_new_event(new_event, table)
-    print(f"[event] Added org={organizer_id} event={new_event.event_id}")
+    print(f"[event] Added org={owner_id} event={new_event.event_id}")
     needs_dates = event_type in DATED_TYPES and event_helper.startgg_slug(new_event.event_url) is not None
     return _reply_after_save(event, aws_services, new_event, notes, needs_dates)
 
 def submit_edit(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage:
-    """The edit modal: saves the fields and any new type, region or host. A
-    major or regional whose link changed, or that has no dates yet, gets its
-    dates from start.gg again; until then it has none."""
+    """The edit modal: saves the fields and any new type, region or organizer.
+    A major or regional keeps no organizer. A major or regional whose link
+    changed, or that has no dates yet, gets its dates from start.gg again;
+    until then it has none."""
     config = permissions_helper.verify_organizer_or_fail(event)
     if isinstance(config, ResponseMessage):
         return config
-    organizer_id, event_id, *pending = event_helper.split_custom_id(event.get_custom_id(), 6)
-    event_type, region, host_id, host_name = event_helper.parse_pending(*pending)
-    saved = _get_modifiable_event_or_fail(config, event, organizer_id, event_id, aws_services)
+    owner_id, event_id, *pending = event_helper.split_custom_id(event.get_custom_id(), 6)
+    event_type, region, organizer, organizer_left_out = event_helper.parse_pending(*pending)
+    saved = _get_modifiable_event_or_fail(config, event, owner_id, event_id, aws_services)
     if isinstance(saved, ResponseMessage):
         return saved
     fields, notes = event_helper.check_text_fields(event.get_modal_values(), event_type)
+    if organizer_left_out:
+        notes.append(bot_messages.ORGANIZER_NOT_LISTED)
 
     link_changed = fields[event_helper.EVENT_URL] != saved.event_url
     type_was_dated = saved.event_type in DATED_TYPES
-    saved.event_type, saved.region, saved.host_discord_id, saved.host_name = event_type, region, host_id, host_name
+    saved.event_type, saved.region = event_type, region
+    saved.organizer_discord_id, saved.organizer_name = organizer or (None, None)
     for key, value in fields.items():
         setattr(saved, key, value)
     needs_dates = False
@@ -209,7 +235,7 @@ def submit_edit(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessa
 
     if not db_helper.put_existing_event(saved, aws_services.dynamodb_table):
         return ResponseMessage(content=bot_messages.EVENT_NOT_FOUND)
-    print(f"[event] Saved org={saved.organizer_id} event={saved.event_id}")
+    print(f"[event] Saved org={saved.owner_id} event={saved.event_id}")
     return _reply_after_save(event, aws_services, saved, notes, needs_dates)
 
 
@@ -221,25 +247,25 @@ def open_edit_details(event: DiscordEvent, aws_services: AWSServices) -> Respons
     config = permissions_helper.verify_organizer_or_fail(event)
     if isinstance(config, ResponseMessage):
         return config
-    organizer_id, event_id = event_helper.split_custom_id(event.get_custom_id(), 2)
-    saved = _get_modifiable_event_or_fail(config, event, organizer_id, event_id, aws_services)
+    owner_id, event_id = event_helper.split_custom_id(event.get_custom_id(), 2)
+    saved = _get_modifiable_event_or_fail(config, event, owner_id, event_id, aws_services)
     if isinstance(saved, ResponseMessage):
         return saved
-    return _edit_modal(saved, saved.event_type, saved.region, saved.host_discord_id, saved.host_name)
+    return _edit_modal(saved, saved.event_type, saved.region, _saved_organizer(saved))
 
 def confirm_remove(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage:
     """The Remove button: deletes the event and edits the question into the answer."""
     config = permissions_helper.verify_organizer_or_fail(event)
     if isinstance(config, ResponseMessage):
         return config
-    organizer_id, event_id = event_helper.split_custom_id(event.get_custom_id(), 2)
-    ref = event_helper.parse_event_ref(organizer_id, event_id)
+    owner_id, event_id = event_helper.split_custom_id(event.get_custom_id(), 2)
+    ref = event_helper.parse_event_ref(owner_id, event_id)
     if ref is None or not permissions_helper.can_modify(config, event, ref[0]):
         return ResponseMessage(content=bot_messages.EVENT_NOT_FOUND).as_update()
     removed = db_helper.delete_event(ref[0], ref[1], aws_services.dynamodb_table)
     if removed is None:
         return ResponseMessage(content=bot_messages.EVENT_NOT_FOUND).as_update()
-    print(f"[event] Removed org={removed.organizer_id} event={removed.event_id}")
+    print(f"[event] Removed org={removed.owner_id} event={removed.event_id}")
     return ResponseMessage(content=f"Removed {removed.name}.").as_update()
 
 def cancel_remove(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage:

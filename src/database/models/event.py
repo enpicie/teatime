@@ -12,22 +12,27 @@ DATED_TYPES = (MAJOR, REGIONAL)
 
 @dataclass
 class Event(SubscriptableMixin):
-    """One organizer's event (events design 3.2).
+    """One event (events design 3.2), owned by whoever posted it.
 
-    Stored as PK = "ORG#<organizer_id>", SK = "EVENT#<event_id>". An online
-    event has `frequency`; a major or regional has `start_at`/`end_at`, UTC
-    ISO 8601 times (2027-02-14T15:00:00Z) that only ever come from start.gg.
+    Stored as PK = "ORG#<owner_id>", SK = "EVENT#<event_id>". The owner is
+    read from the key, never from an attribute, so items written before the
+    owner attribute was renamed (they carry `organizer_id`) need no migration.
+    An online event has `frequency` and an organizer (the person shown on the
+    page); a major or regional has no organizer and has `start_at`/`end_at`,
+    UTC ISO 8601 times (2027-02-14T15:00:00Z) that only ever come from start.gg.
     """
     class Keys:
+        PK_ORG_PREFIX = "ORG#"
         SK_EVENT_PREFIX = "EVENT#"
+        PK = "PK"
 
         EVENT_ID = "event_id"
-        ORGANIZER_ID = "organizer_id"
+        OWNER_ID = "owner_id"
         TYPE = "type"
         REGION = "region"
         NAME = "name"
-        HOST_DISCORD_ID = "host_discord_id"
-        HOST_NAME = "host_name"
+        ORGANIZER_DISCORD_ID = "organizer_discord_id"
+        ORGANIZER_NAME = "organizer_name"
         FREQUENCY = "frequency"
         START_AT = "start_at"
         END_AT = "end_at"
@@ -38,12 +43,12 @@ class Event(SubscriptableMixin):
         UPDATED_AT = "updated_at"
 
     event_id: str = field(metadata={'db_key': Keys.EVENT_ID})
-    organizer_id: str = field(metadata={'db_key': Keys.ORGANIZER_ID})
+    owner_id: str = field(metadata={'db_key': Keys.OWNER_ID})
     event_type: str = field(metadata={'db_key': Keys.TYPE})
     region: str = field(metadata={'db_key': Keys.REGION})
     name: str = field(metadata={'db_key': Keys.NAME})
-    host_discord_id: str = field(metadata={'db_key': Keys.HOST_DISCORD_ID})
-    host_name: str = field(metadata={'db_key': Keys.HOST_NAME})
+    organizer_discord_id: Optional[str] = field(default=None, metadata={'db_key': Keys.ORGANIZER_DISCORD_ID})
+    organizer_name: Optional[str] = field(default=None, metadata={'db_key': Keys.ORGANIZER_NAME})
     frequency: Optional[str] = field(default=None, metadata={'db_key': Keys.FREQUENCY})
     start_at: Optional[str] = field(default=None, metadata={'db_key': Keys.START_AT})
     end_at: Optional[str] = field(default=None, metadata={'db_key': Keys.END_AT})
@@ -66,12 +71,12 @@ class Event(SubscriptableMixin):
     def from_dynamodb(cls, record: Dict[str, Any]) -> 'Event':
         return cls(
             event_id=record[cls.Keys.EVENT_ID],
-            organizer_id=record[cls.Keys.ORGANIZER_ID],
+            owner_id=record[cls.Keys.PK].removeprefix(cls.Keys.PK_ORG_PREFIX),
             event_type=record.get(cls.Keys.TYPE),
             region=record.get(cls.Keys.REGION),
             name=record.get(cls.Keys.NAME),
-            host_discord_id=record.get(cls.Keys.HOST_DISCORD_ID),
-            host_name=record.get(cls.Keys.HOST_NAME),
+            organizer_discord_id=record.get(cls.Keys.ORGANIZER_DISCORD_ID),
+            organizer_name=record.get(cls.Keys.ORGANIZER_NAME),
             frequency=record.get(cls.Keys.FREQUENCY),
             start_at=record.get(cls.Keys.START_AT),
             end_at=record.get(cls.Keys.END_AT),

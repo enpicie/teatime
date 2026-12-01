@@ -26,3 +26,24 @@ NO_EVENTS = "You have no events yet. Add one with `/event-add`."
 SAVING = "Saving… getting the dates from start.gg."
 DATES_LOOKUP_FAILED = "I couldn't start the start.gg date lookup. Use Edit details and save again to retry."
 REMOVE_CANCELLED = "Kept it. Nothing was removed."
+ORGANIZER_REQUIRED = (
+    "Online events need an organizer, so I changed nothing. "
+    "Run the command again with the `organizer` option set to whoever runs the event."
+)
+ORGANIZER_NOT_LISTED = "I left out the organizer: majors and regionals don't list one."
+
+#############################
+# Help                     #
+#############################
+# Noah approved this text on 2026-12-01; change it only with his OK.
+HELP = (
+    "**Teatime** puts your events on the meltysite events page.\n"
+    "\n"
+    "`/event-add type region [organizer]` — Add an event. A form opens for the name and details. "
+    "Online events require an organizer.\n"
+    "`/event-edit event [type] [region] [organizer]` — Change one of your events. Its form opens, filled in.\n"
+    "`/event-remove event` — Remove one of your events.\n"
+    "`/event-list` — List your events.\n"
+    "\n"
+    "Only you can see Teatime's replies."
+)

@@ -65,6 +65,6 @@ def verify_organizer_or_fail(event: DiscordEvent) -> BotConfig | ResponseMessage
         return refusal
     return config
 
-def can_modify(config: BotConfig, event: DiscordEvent, organizer_id: str) -> bool:
+def can_modify(config: BotConfig, event: DiscordEvent, owner_id: str) -> bool:
     """Layers 2 and 3: the event belongs to the caller, or the caller is an admin."""
-    return is_admin(config, event) or organizer_id == db_helper.build_discord_organizer_id(event.get_user_id())
+    return is_admin(config, event) or owner_id == db_helper.build_discord_owner_id(event.get_user_id())
