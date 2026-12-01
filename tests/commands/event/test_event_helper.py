@@ -117,16 +117,24 @@ class TestCustomIds(unittest.TestCase):
 
 
 class TestDescriptions(unittest.TestCase):
-    def test_dates(self):
-        self.assertEqual(event_helper.describe_dates("2026-12-12", None), "Sat 12 Dec 2026")
-        self.assertEqual(event_helper.describe_dates("2026-12-12", "2026-12-12"), "Sat 12 Dec 2026")
-        self.assertEqual(event_helper.describe_dates("2026-12-12", "2026-12-13"), "Sat 12 Dec 2026 to Sun 13 Dec 2026")
+    def test_dates_are_discord_timestamps(self):
+        # 12 Dec 2026 18:00 UTC is 1797098400; Discord shows it in each reader's own zone.
+        self.assertEqual(event_helper.describe_dates("2026-12-12T18:00:00Z", None), "<t:1797098400:f>")
+        self.assertEqual(event_helper.describe_dates("2026-12-12T18:00:00Z", "2026-12-12T18:00:00Z"), "<t:1797098400:f>")
+        self.assertEqual(event_helper.describe_dates("2026-12-12T18:00:00Z", "2026-12-13T18:00:00Z"),
+                         "<t:1797098400:f> to <t:1797184800:f>")
+
+    def test_a_stored_value_that_isnt_a_utc_time_shows_as_stored(self):
+        # A time with no offset would be read in the Lambda's zone, so it isn't converted.
+        for value in ("2026-12-12", "2026-12-12T18:00:00", "soon"):
+            with self.subTest(value=value):
+                self.assertEqual(event_helper.describe_dates(value, None), value)
 
     def test_list_lines(self):
         self.assertEqual(event_helper.describe_list_line(_event(frequency="Biweekly")),
                          "- Melty Mondays (North America, Online): Biweekly")
-        self.assertEqual(event_helper.describe_list_line(_event(MAJOR, start_date="2027-02-14", end_date="2027-02-16")),
-                         "- Melty Mondays (North America, Major): Sun 14 Feb 2027 to Tue 16 Feb 2027")
+        self.assertEqual(event_helper.describe_list_line(_event(MAJOR, start_at="2027-02-14T15:00:00Z", end_at="2027-02-17T05:00:00Z")),
+                         "- Melty Mondays (North America, Major): <t:1802617200:f> to <t:1802840400:f>")
         self.assertEqual(event_helper.describe_list_line(_event(REGIONAL)),
                          "- Melty Mondays (North America, Regional): no dates yet")
 

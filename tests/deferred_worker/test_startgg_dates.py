@@ -68,37 +68,41 @@ class TestStartggDates(unittest.TestCase):
     def saved(self):
         return self.table.get_item(Key={"PK": f"ORG#{ORG}", "SK": f"EVENT#{EVENT_ID}"}).get("Item")
 
-    def test_dates_are_saved_in_the_tournaments_time_zone_and_the_reply_carries_them(self):
-        # 14 Feb 2027 09:00 to 16 Feb 2027 23:00 in Chicago; the end is already 17 Feb in UTC.
-        self.mock_post.return_value = _startgg_answer({"startAt": _ts(2027, 2, 14, 15), "endAt": _ts(2027, 2, 17, 5),
-                                                       "timezone": "America/Chicago"})
+    def test_times_are_saved_in_utc_and_the_reply_carries_discord_timestamps(self):
+        self.mock_post.return_value = _startgg_answer({"startAt": _ts(2027, 2, 14, 15), "endAt": _ts(2027, 2, 17, 5)})
         result = self.run_job()
 
         saved = self.saved()
-        self.assertEqual((saved["start_date"], saved["end_date"]), ("2027-02-14", "2027-02-16"))
+        self.assertEqual((saved["start_at"], saved["end_at"]), ("2027-02-14T15:00:00Z", "2027-02-17T05:00:00Z"))
         self.assertEqual(result["content"],
                          "Saved: Frosty Faustings XIX (North America, Major)\n"
-                         "Hosted by Melty NA · Sun 14 Feb 2027 to Tue 16 Feb 2027\n"
+                         f"Hosted by Melty NA · <t:{_ts(2027, 2, 14, 15)}:f> to <t:{_ts(2027, 2, 17, 5)}:f>\n"
                          "It's on the events page: https://<site>/events/")
         self.assertEqual(result["components"], DETAILS["components"])
 
         kwargs = self.mock_post.call_args.kwargs
         self.assertEqual(self.mock_post.call_args.args[0], "https://api.start.gg/gql/alpha")
         self.assertEqual(kwargs["json"]["variables"], {"slug": "frosty-faustings-xix-2027"})
+        self.assertNotIn("timezone", kwargs["json"]["query"])
         self.assertEqual(kwargs["headers"]["Authorization"], "Bearer startgg-test-token")
         self.assertEqual(kwargs["timeout"], 10)
 
-    def test_missing_end_or_time_zone_defaults_to_one_utc_day(self):
-        self.mock_post.return_value = _startgg_answer({"startAt": _ts(2027, 2, 14, 15), "endAt": None, "timezone": None})
-        self.run_job()
-        saved = self.saved()
-        self.assertEqual((saved["start_date"], saved["end_date"]), ("2027-02-14", "2027-02-14"))
+    def test_no_usable_end_uses_the_start(self):
+        for end_at in (None, "soon", True, _ts(2027, 2, 14, 14)):
+            with self.subTest(end_at=end_at):
+                self.mock_post.return_value = _startgg_answer({"startAt": _ts(2027, 2, 14, 15), "endAt": end_at})
+                result = self.run_job()
+                saved = self.saved()
+                self.assertEqual((saved["start_at"], saved["end_at"]), ("2027-02-14T15:00:00Z", "2027-02-14T15:00:00Z"))
+                self.assertIn(f"Hosted by Melty NA · <t:{_ts(2027, 2, 14, 15)}:f>\n", result["content"])
 
     def test_failed_lookups_save_nothing_and_say_why(self):
         cases = {
             "unreachable": (requests.ConnectionError("down"), worker_messages.STARTGG_UNAVAILABLE),
             "no tournament": (_startgg_answer(None), worker_messages.STARTGG_NOT_FOUND),
-            "no dates": (_startgg_answer({"startAt": None, "endAt": None, "timezone": None}), worker_messages.STARTGG_NO_DATES),
+            "no dates": (_startgg_answer({"startAt": None, "endAt": None}), worker_messages.STARTGG_NO_DATES),
+            "start not a time": (_startgg_answer({"startAt": "2027-02-14", "endAt": None}), worker_messages.STARTGG_NO_DATES),
+            "start out of range": (_startgg_answer({"startAt": 10 ** 20, "endAt": None}), worker_messages.STARTGG_NO_DATES),
         }
         for case, (answer, reason) in cases.items():
             with self.subTest(case=case):
@@ -109,7 +113,7 @@ class TestStartggDates(unittest.TestCase):
                 result = self.run_job()
                 self.assertIn(worker_messages.NO_DATES.format(reason=reason), result["content"])
                 self.assertEqual(result["components"], DETAILS["components"])
-                self.assertNotIn("start_date", self.saved())
+                self.assertNotIn("start_at", self.saved())
 
     def test_http_error_from_startgg_is_unavailable(self):
         answer = Mock(ok=False, status_code=500)
@@ -125,20 +129,20 @@ class TestStartggDates(unittest.TestCase):
         self.mock_post.assert_not_called()
 
     def test_event_removed_meanwhile_is_not_recreated(self):
-        self.mock_post.return_value = _startgg_answer({"startAt": _ts(2027, 2, 14, 15), "endAt": _ts(2027, 2, 15, 15), "timezone": "UTC"})
+        self.mock_post.return_value = _startgg_answer({"startAt": _ts(2027, 2, 14, 15), "endAt": _ts(2027, 2, 15, 15)})
         self.table.delete_item(Key={"PK": f"ORG#{ORG}", "SK": f"EVENT#{EVENT_ID}"})
         result = self.run_job()
         self.assertEqual(result, {"content": worker_messages.EVENT_CHANGED})
         self.assertIsNone(self.saved())
 
     def test_link_changed_meanwhile_keeps_the_dates_off(self):
-        self.mock_post.return_value = _startgg_answer({"startAt": _ts(2027, 2, 14, 15), "endAt": _ts(2027, 2, 15, 15), "timezone": "UTC"})
+        self.mock_post.return_value = _startgg_answer({"startAt": _ts(2027, 2, 14, 15), "endAt": _ts(2027, 2, 15, 15)})
         self.table.update_item(Key={"PK": f"ORG#{ORG}", "SK": f"EVENT#{EVENT_ID}"},
                                UpdateExpression="SET event_url = :u",
                                ExpressionAttributeValues={":u": "https://www.start.gg/tournament/evo-2027"})
         result = self.run_job()
         self.assertEqual(result, {"content": worker_messages.EVENT_CHANGED})
-        self.assertNotIn("start_date", self.saved())
+        self.assertNotIn("start_at", self.saved())
 
 
 if __name__ == "__main__":

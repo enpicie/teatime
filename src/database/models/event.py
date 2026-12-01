@@ -15,8 +15,8 @@ class Event(SubscriptableMixin):
     """One organizer's event (events design 3.2).
 
     Stored as PK = "ORG#<organizer_id>", SK = "EVENT#<event_id>". An online
-    event has `frequency`; a major or regional has `start_date`/`end_date`,
-    which only ever come from start.gg.
+    event has `frequency`; a major or regional has `start_at`/`end_at`, UTC
+    ISO 8601 times (2027-02-14T15:00:00Z) that only ever come from start.gg.
     """
     class Keys:
         SK_EVENT_PREFIX = "EVENT#"
@@ -29,8 +29,8 @@ class Event(SubscriptableMixin):
         HOST_DISCORD_ID = "host_discord_id"
         HOST_NAME = "host_name"
         FREQUENCY = "frequency"
-        START_DATE = "start_date"
-        END_DATE = "end_date"
+        START_AT = "start_at"
+        END_AT = "end_at"
         DESCRIPTION = "description"
         EVENT_URL = "event_url"
         COMMUNITY_URL = "community_url"
@@ -45,8 +45,8 @@ class Event(SubscriptableMixin):
     host_discord_id: str = field(metadata={'db_key': Keys.HOST_DISCORD_ID})
     host_name: str = field(metadata={'db_key': Keys.HOST_NAME})
     frequency: Optional[str] = field(default=None, metadata={'db_key': Keys.FREQUENCY})
-    start_date: Optional[str] = field(default=None, metadata={'db_key': Keys.START_DATE})
-    end_date: Optional[str] = field(default=None, metadata={'db_key': Keys.END_DATE})
+    start_at: Optional[str] = field(default=None, metadata={'db_key': Keys.START_AT})
+    end_at: Optional[str] = field(default=None, metadata={'db_key': Keys.END_AT})
     description: Optional[str] = field(default=None, metadata={'db_key': Keys.DESCRIPTION})
     event_url: Optional[str] = field(default=None, metadata={'db_key': Keys.EVENT_URL})
     community_url: Optional[str] = field(default=None, metadata={'db_key': Keys.COMMUNITY_URL})
@@ -73,8 +73,8 @@ class Event(SubscriptableMixin):
             host_discord_id=record.get(cls.Keys.HOST_DISCORD_ID),
             host_name=record.get(cls.Keys.HOST_NAME),
             frequency=record.get(cls.Keys.FREQUENCY),
-            start_date=record.get(cls.Keys.START_DATE),
-            end_date=record.get(cls.Keys.END_DATE),
+            start_at=record.get(cls.Keys.START_AT),
+            end_at=record.get(cls.Keys.END_AT),
             description=record.get(cls.Keys.DESCRIPTION),
             event_url=record.get(cls.Keys.EVENT_URL),
             community_url=record.get(cls.Keys.COMMUNITY_URL),

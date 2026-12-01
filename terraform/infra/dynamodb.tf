@@ -4,8 +4,8 @@
 resource "aws_dynamodb_table" "bot_table" {
   name         = "${var.app_name}-data-${var.deployment_env}"
   billing_mode = "PAY_PER_REQUEST"
-  hash_key     = "PK" # "ORG#<organizer_id>" for an organizer's records, or "CONFIG"
-  range_key    = "SK" # "PROFILE", "EVENT#<event_id>", or "CONFIG"
+  hash_key     = "PK" # "ORG#<organizer_id>" for an organizer's records
+  range_key    = "SK" # "PROFILE" or "EVENT#<event_id>"
 
   # Only key attributes (and GSI keys) are declared; every other attribute is
   # schemaless and written by the bot as needed.

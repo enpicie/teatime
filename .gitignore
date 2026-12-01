@@ -217,6 +217,3 @@ Thumbs.db
 # Local build output (make build) — dist/ is also covered by the packaging
 # section above; listed explicitly for clarity
 dist/
-
-# Noah's filled-in starting data (scripts/seed_events.py); the example is committed
-seed/events.json

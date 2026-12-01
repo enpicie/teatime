@@ -18,7 +18,7 @@ def autocomplete_event(event: DiscordEvent, aws_services: AWSServices) -> Autoco
     """The events the caller may change (every event for an admin), matching
     what was typed. Label: name, region and kind; value: "<organizer_id>|<event_id>".
     A caller who fails the role check gets no choices."""
-    config = permissions_helper.verify_organizer_or_fail(event, aws_services)
+    config = permissions_helper.verify_organizer_or_fail(event)
     if isinstance(config, ResponseMessage):
         return AutocompleteResponse([])
     table = aws_services.dynamodb_table

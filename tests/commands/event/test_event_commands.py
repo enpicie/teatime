@@ -1,6 +1,7 @@
 """The event commands, modals and buttons, driven through bot.py against a
 moto-backed table and queue, so dispatch, the access layers and the bad-path
 defaults are exercised the way Discord would reach them."""
+import importlib
 import json
 import os
 import unittest
@@ -13,6 +14,7 @@ os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
 
 import bot
 import commands.event.event_commands as event_commands
+import constants
 import utils.bot_messages as bot_messages
 from enums import DiscordCallbackType
 
@@ -21,6 +23,9 @@ ORGANIZER = "100000000000000001"
 OTHER = "200000000000000002"
 ADMIN = "900000000000000009"
 HOST = "300000000000000003"
+# 14 Feb 2027 15:00 UTC to 17 Feb 2027 05:00 UTC, as start.gg's startAt/endAt.
+START_AT, START_UNIX = "2027-02-14T15:00:00Z", 1802617200
+END_AT, END_UNIX = "2027-02-17T05:00:00Z", 1802840400
 
 ONLINE_DETAILS = {"name": "Melty Mondays", "frequency": "Every Monday",
                   "description": "Weekly netplay bracket, all levels welcome.",
@@ -99,10 +104,14 @@ class EventTestCase(unittest.TestCase):
         )
         self.queue = boto3.resource("sqs", region_name="us-east-1").create_queue(QueueName="test-queue")
         self.aws = _AWSServices(self.table, self.queue)
-        self.set_config({"organizer_role_id": ROLE_ID, "admin_discord_ids": [ADMIN]})
+        self.set_config(ROLE_ID, ADMIN)
 
-    def set_config(self, fields):
-        self.table.put_item(Item={"PK": "CONFIG", "SK": "CONFIG", **fields})
+    def set_config(self, role_id, admin_ids):
+        """The two values the Lambda reads from its environment (config.env)."""
+        for name, value in (("ORGANIZER_ROLE_ID", role_id), ("ADMIN_DISCORD_IDS", admin_ids)):
+            patcher = patch.object(constants, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def run_command(self, name, options, **kwargs):
         return bot.process_bot_command(command(name, options, **kwargs), self.aws)
@@ -156,7 +165,7 @@ class TestAddOnline(EventTestCase):
         expected = {"organizer_id": f"d{ORGANIZER}", "type": "online", "region": "north-america",
                     "host_discord_id": ORGANIZER, "host_name": "Organizer 01", **ONLINE_DETAILS}
         self.assertEqual({k: saved[k] for k in expected}, expected)
-        for absent in ("start_date", "end_date"):
+        for absent in ("start_at", "end_at"):
             self.assertNotIn(absent, saved)
         self.assertEqual(saved["created_at"], saved["updated_at"])
 
@@ -287,7 +296,7 @@ class TestAddDated(EventTestCase):
         [saved] = self.events()
         self.assertEqual(saved["type"], "major")
         self.assertEqual(saved["event_url"], "https://www.start.gg/tournament/frosty-faustings-xix-2027")
-        for absent in ("start_date", "end_date", "frequency", "description", "community_url"):
+        for absent in ("start_at", "end_at", "frequency", "description", "community_url"):
             self.assertNotIn(absent, saved)
 
         [job] = self.queued()
@@ -307,7 +316,7 @@ class TestAddDated(EventTestCase):
         self.assertEqual(response["data"]["components"][0]["components"][0]["label"], "Edit details")
         [saved] = self.events()
         self.assertEqual(saved["event_url"], "https://challonge.com/abc")
-        self.assertNotIn("start_date", saved)
+        self.assertNotIn("start_at", saved)
         self.assertEqual(self.queued(), [])
 
     def test_disallowed_link_on_a_major_is_dropped_and_saved_without_dates(self):
@@ -331,12 +340,17 @@ class TestAddDated(EventTestCase):
 
 
 class TestAccess(EventTestCase):
-    def test_no_config_refuses_everyone_including_admins(self):
-        self.table.delete_item(Key={"PK": "CONFIG", "SK": "CONFIG"})
-        for user_id in (ORGANIZER, ADMIN):
-            with self.subTest(user=user_id):
-                response = self.run_command("event-add", {"type": "online", "region": "emea"}, user_id=user_id)
-                self.assertEqual(response["data"]["content"], bot_messages.NOT_SET_UP)
+    def test_missing_or_empty_config_refuses_everyone_including_admins(self):
+        cases = {"both missing": (None, None), "both empty": ("", ""), "role missing": (None, ADMIN),
+                 "admins empty": (ROLE_ID, " , "), "not ids": ("organizers", "noah")}
+        for case, (role_id, admin_ids) in cases.items():
+            self.set_config(role_id, admin_ids)
+            for user_id in (ORGANIZER, ADMIN):
+                with self.subTest(case=case, user=user_id):
+                    response = self.run_command("event-add", {"type": "online", "region": "emea"}, user_id=user_id)
+                    self.assertEqual(response["data"]["content"], bot_messages.NOT_SET_UP)
+                    self.assert_private(response)
+        self.assertEqual(self.events(), [])
 
     def test_caller_without_the_role_is_refused_everywhere(self):
         self.add()
@@ -353,13 +367,6 @@ class TestAccess(EventTestCase):
             self.assertEqual(response["data"]["content"], bot_messages.REQUIRE_ORGANIZER_ROLE)
         self.assertEqual(self.items(), before)
 
-    def test_role_unset_in_config_lets_only_admins_in(self):
-        self.set_config({"admin_discord_ids": [ADMIN]})
-        refused = self.run_command("event-list", {})
-        self.assertEqual(refused["data"]["content"], bot_messages.REQUIRE_ORGANIZER_ROLE)
-        allowed = self.run_command("event-list", {}, user_id=ADMIN, roles=[])
-        self.assertEqual(allowed["data"]["content"], bot_messages.NO_EVENTS)
-
     def test_dm_is_refused_even_for_an_admin(self):
         response = self.run_command("event-list", {}, user_id=ADMIN, dm=True)
         self.assertEqual(response["data"]["content"], bot_messages.REQUIRE_ORGANIZER_ROLE)
@@ -369,10 +376,24 @@ class TestAccess(EventTestCase):
         response = self.submit(modal["data"]["custom_id"], ONLINE_DETAILS, user_id=ADMIN, roles=[])
         self.assertIn("Saved", response["data"]["content"])
 
-    def test_config_written_by_hand_as_numbers_or_a_single_id_still_works(self):
-        self.set_config({"organizer_role_id": int(ROLE_ID), "admin_discord_ids": ADMIN})
+    def test_config_comes_from_the_environment_variables_terraform_sets(self):
+        self.addCleanup(importlib.reload, constants)
+        with patch.dict(os.environ, {"ORGANIZER_ROLE_ID": ROLE_ID, "ADMIN_DISCORD_IDS": f"{OTHER},{ADMIN}"}):
+            importlib.reload(constants)
+        for user_id in (OTHER, ADMIN):
+            with self.subTest(user=user_id):
+                response = self.run_command("event-list", {}, user_id=user_id, roles=[])
+                self.assertEqual(response["data"]["content"], bot_messages.NO_EVENTS)
+
+    def test_admins_are_a_comma_separated_list(self):
+        self.set_config(f" {ROLE_ID} ", f"{OTHER}, {ADMIN} ,")
         self.assertIn("Saved", self.add()["data"]["content"])
-        self.assertEqual(self.run_command("event-list", {}, user_id=ADMIN, roles=[])["data"]["content"], bot_messages.NO_EVENTS)
+        for user_id in (OTHER, ADMIN):
+            with self.subTest(user=user_id):
+                response = self.run_command("event-list", {}, user_id=user_id, roles=[])
+                self.assertNotEqual(response["data"]["content"], bot_messages.REQUIRE_ORGANIZER_ROLE)
+        refused = self.run_command("event-list", {}, user_id=HOST, roles=[])
+        self.assertEqual(refused["data"]["content"], bot_messages.REQUIRE_ORGANIZER_ROLE)
 
     def test_pick_list_shows_only_the_callers_events(self):
         self.add()
@@ -474,29 +495,29 @@ class TestEdit(EventTestCase):
     def test_changing_major_to_online_drops_the_dates(self):
         self.add("major")
         self.table.update_item(Key={"PK": f"ORG#d{ORGANIZER}", "SK": f"EVENT#{self.ref().split('|')[1]}"},
-                               UpdateExpression="SET start_date = :s, end_date = :e",
-                               ExpressionAttributeValues={":s": "2027-02-14", ":e": "2027-02-16"})
+                               UpdateExpression="SET start_at = :s, end_at = :e",
+                               ExpressionAttributeValues={":s": START_AT, ":e": END_AT})
         self.queued()
         modal, response = self.edit({"type": "online"}, ONLINE_DETAILS)
         self.assertEqual(modal["data"]["title"], "Edit online event")
         [saved] = self.events()
         self.assertEqual((saved["type"], saved["frequency"]), ("online", "Every Monday"))
-        self.assertNotIn("start_date", saved)
-        self.assertNotIn("end_date", saved)
+        self.assertNotIn("start_at", saved)
+        self.assertNotIn("end_at", saved)
 
     def _major_with_dates(self):
         self.add("major")
         self.table.update_item(Key={"PK": f"ORG#d{ORGANIZER}", "SK": f"EVENT#{self.ref().split('|')[1]}"},
-                               UpdateExpression="SET start_date = :s, end_date = :e",
-                               ExpressionAttributeValues={":s": "2027-02-14", ":e": "2027-02-16"})
+                               UpdateExpression="SET start_at = :s, end_at = :e",
+                               ExpressionAttributeValues={":s": START_AT, ":e": END_AT})
         self.queue.purge()
 
     def test_editing_a_major_without_changing_the_link_keeps_its_dates(self):
         self._major_with_dates()
         _, response = self.edit(details={**MAJOR_DETAILS, "name": "Frosty Faustings XIX Renamed"})
-        self.assertIn("Sun 14 Feb 2027 to Tue 16 Feb 2027", response["data"]["content"])
+        self.assertIn(f"<t:{START_UNIX}:f> to <t:{END_UNIX}:f>", response["data"]["content"])
         [saved] = self.events()
-        self.assertEqual((saved["start_date"], saved["end_date"]), ("2027-02-14", "2027-02-16"))
+        self.assertEqual((saved["start_at"], saved["end_at"]), (START_AT, END_AT))
         self.assertEqual(self.queued(), [])
 
     def test_changing_a_majors_link_clears_its_dates_and_looks_them_up_again(self):
@@ -504,7 +525,7 @@ class TestEdit(EventTestCase):
         _, response = self.edit(details={**MAJOR_DETAILS, "event_url": "https://www.start.gg/tournament/evo-2027"})
         self.assertEqual(response["data"]["content"], bot_messages.SAVING)
         [saved] = self.events()
-        self.assertNotIn("start_date", saved)
+        self.assertNotIn("start_at", saved)
         [job] = self.queued()
         self.assertEqual(job["details"]["slug"], "evo-2027")
 
@@ -512,7 +533,7 @@ class TestEdit(EventTestCase):
         self._major_with_dates()
         _, response = self.edit(details={**MAJOR_DETAILS, "event_url": "https://tonamel.com/competition/x"})
         self.assertIn("isn't a start.gg tournament", response["data"]["content"])
-        self.assertNotIn("start_date", self.events()[0])
+        self.assertNotIn("start_at", self.events()[0])
         self.assertEqual(self.queued(), [])
 
     def test_edit_details_button_opens_the_modal(self):

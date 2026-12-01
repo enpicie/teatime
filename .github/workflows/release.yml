@@ -27,6 +27,8 @@ jobs:
       PYTHON_RUNTIME: ${{ steps.set-vars.outputs.PYTHON_RUNTIME }}
       LAMBDA_ARCHITECTURE: ${{ steps.set-vars.outputs.LAMBDA_ARCHITECTURE }}
       DISCORD_PUBLIC_KEY: ${{ steps.set-vars.outputs.DISCORD_PUBLIC_KEY }}
+      ORGANIZER_ROLE_ID: ${{ steps.set-vars.outputs.ORGANIZER_ROLE_ID }}
+      ADMIN_DISCORD_IDS: ${{ steps.set-vars.outputs.ADMIN_DISCORD_IDS }}
       APP_VERSION: ${{ steps.set-vars.outputs.APP_VERSION }}
     steps:
       - uses: actions/checkout@v5
@@ -53,6 +55,8 @@ jobs:
           echo "PYTHON_RUNTIME=$PYTHON_RUNTIME" >> $GITHUB_OUTPUT
           echo "LAMBDA_ARCHITECTURE=$LAMBDA_ARCHITECTURE" >> $GITHUB_OUTPUT
           echo "DISCORD_PUBLIC_KEY=$DISCORD_PUBLIC_KEY_PROD" >> $GITHUB_OUTPUT
+          echo "ORGANIZER_ROLE_ID=$ORGANIZER_ROLE_ID" >> $GITHUB_OUTPUT
+          echo "ADMIN_DISCORD_IDS=$ADMIN_DISCORD_IDS" >> $GITHUB_OUTPUT
           echo "APP_VERSION=$APP_VERSION" >> $GITHUB_OUTPUT
 
   unit-test:
@@ -79,6 +83,8 @@ jobs:
       lambda_architecture: ${{ needs.read-config.outputs.LAMBDA_ARCHITECTURE }}
       app_version: ${{ needs.read-config.outputs.APP_VERSION }}
       discord_public_key: ${{ needs.read-config.outputs.DISCORD_PUBLIC_KEY }}
+      organizer_role_id: ${{ needs.read-config.outputs.ORGANIZER_ROLE_ID }}
+      admin_discord_ids: ${{ needs.read-config.outputs.ADMIN_DISCORD_IDS }}
       deployment_env: 'prod'
       artifact_s3_bucket: ${{ needs.read-config.outputs.ARTIFACT_S3_BUCKET_PROD }}
       force_rebuild_layer: ${{ github.event.inputs.force_rebuild_layer == 'true' }}

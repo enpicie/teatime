@@ -42,6 +42,25 @@ class TestInfra(unittest.TestCase):
         bot = _block((INFRA / "main.tf").read_text(encoding="utf-8"), 'resource "aws_lambda_function" "bot_lambda"')
         self.assertRegex(bot, r"DEFERRED_WORKER_QUEUE_URL\s*=\s*aws_sqs_queue\.deferred_worker\.url")
 
+    def test_access_config_reaches_the_bot_lambda_from_config_env(self):
+        """config.env -> release.yml -> workflow-deploy.yml -> Terraform -> the bot's environment."""
+        root = INFRA.parent.parent
+        config = dict(line.split("=", 1) for line in (root / "config.env").read_text(encoding="utf-8").splitlines() if "=" in line)
+        self.assertEqual(config["ORGANIZER_ROLE_ID"], "1577055175468654673")
+        self.assertEqual(config["ADMIN_DISCORD_IDS"], "221877940508557313")
+        release = (root / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        deploy = (root / ".github" / "workflows" / "workflow-deploy.yml").read_text(encoding="utf-8")
+        variables = (INFRA / "variables.tf").read_text(encoding="utf-8")
+        bot = _block((INFRA / "main.tf").read_text(encoding="utf-8"), 'resource "aws_lambda_function" "bot_lambda"')
+        for env, var in (("ORGANIZER_ROLE_ID", "organizer_role_id"), ("ADMIN_DISCORD_IDS", "admin_discord_ids")):
+            with self.subTest(env=env):
+                self.assertIn(f'echo "{env}=${env}" >> $GITHUB_OUTPUT', release)
+                self.assertIn(f"{env}: ${{{{ steps.set-vars.outputs.{env} }}}}", release)
+                self.assertIn(f"{var}: ${{{{ needs.read-config.outputs.{env} }}}}", release)
+                self.assertIn(f"TF_VAR_{var}=${{{{ inputs.{var} }}}}", deploy)
+                self.assertRegex(_block(variables, f'variable "{var}"'), r'default\s*=\s*""')
+                self.assertRegex(bot, rf"{env}\s*=\s*var\.{var}\b")
+
 
 if __name__ == "__main__":
     unittest.main()

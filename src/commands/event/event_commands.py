@@ -18,7 +18,7 @@ from aws_services import AWSServices
 from commands.models.discord_event import DiscordEvent
 from commands.models.modal_response import ModalResponse
 from commands.models.response_message import ResponseMessage
-from database.models.bot_config import BotConfig
+from utils.permissions_helper import BotConfig
 from database.models.event import DATED_TYPES, ONLINE, Event
 
 # The deferred worker's job name for the start.gg date lookup.
@@ -94,7 +94,7 @@ def _reply_after_save(event: DiscordEvent, aws_services: AWSServices, saved: Eve
 ##########################################
 def add(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage | ModalResponse:
     """/event-add: checks the choices, then opens the modal for that type."""
-    config = permissions_helper.verify_organizer_or_fail(event, aws_services)
+    config = permissions_helper.verify_organizer_or_fail(event)
     if isinstance(config, ResponseMessage):
         return config
     event_type = event_helper.check_type(event.get_command_input_value("type"))
@@ -106,7 +106,7 @@ def add(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage | Mod
 def edit(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage | ModalResponse:
     """/event-edit: opens the pre-filled modal. Any type, region or host given
     is saved with the modal's Submit; a new type switches the modal's fields."""
-    config = permissions_helper.verify_organizer_or_fail(event, aws_services)
+    config = permissions_helper.verify_organizer_or_fail(event)
     if isinstance(config, ResponseMessage):
         return config
     saved = _get_picked_event_or_fail(config, event, aws_services)
@@ -126,7 +126,7 @@ def _edit_modal(saved: Event, event_type: str, region: str, host_id: str, host_n
 
 def remove(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage:
     """/event-remove: asks first, with Remove and Cancel buttons."""
-    config = permissions_helper.verify_organizer_or_fail(event, aws_services)
+    config = permissions_helper.verify_organizer_or_fail(event)
     if isinstance(config, ResponseMessage):
         return config
     saved = _get_picked_event_or_fail(config, event, aws_services)
@@ -136,7 +136,7 @@ def remove(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage:
 
 def list_events(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage:
     """/event-list: the caller's own events."""
-    config = permissions_helper.verify_organizer_or_fail(event, aws_services)
+    config = permissions_helper.verify_organizer_or_fail(event)
     if isinstance(config, ResponseMessage):
         return config
     events = db_helper.get_events_for_organizer(_caller_organizer_id(event), aws_services.dynamodb_table)
@@ -154,7 +154,7 @@ def list_events(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessa
 ##########################################
 def submit_new(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage:
     """The new-event modal. Type, region and host ride in the custom_id and are checked again."""
-    config = permissions_helper.verify_organizer_or_fail(event, aws_services)
+    config = permissions_helper.verify_organizer_or_fail(event)
     if isinstance(config, ResponseMessage):
         return config
     event_type, region, host_id, host_name = event_helper.parse_pending(*event_helper.split_custom_id(event.get_custom_id(), 4))
@@ -183,7 +183,7 @@ def submit_edit(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessa
     """The edit modal: saves the fields and any new type, region or host. A
     major or regional whose link changed, or that has no dates yet, gets its
     dates from start.gg again; until then it has none."""
-    config = permissions_helper.verify_organizer_or_fail(event, aws_services)
+    config = permissions_helper.verify_organizer_or_fail(event)
     if isinstance(config, ResponseMessage):
         return config
     organizer_id, event_id, *pending = event_helper.split_custom_id(event.get_custom_id(), 6)
@@ -200,12 +200,12 @@ def submit_edit(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessa
         setattr(saved, key, value)
     needs_dates = False
     if event_type == ONLINE:
-        saved.start_date = saved.end_date = None
+        saved.start_at = saved.end_at = None
     else:
         saved.frequency = None
         if link_changed or not type_was_dated:
-            saved.start_date = saved.end_date = None
-        needs_dates = event_helper.startgg_slug(saved.event_url) is not None and not saved.start_date
+            saved.start_at = saved.end_at = None
+        needs_dates = event_helper.startgg_slug(saved.event_url) is not None and not saved.start_at
     saved.updated_at = _timestamp()
 
     if not db_helper.put_existing_event(saved, aws_services.dynamodb_table):
@@ -219,7 +219,7 @@ def submit_edit(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessa
 ##########################################
 def open_edit_details(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage | ModalResponse:
     """The Edit details button: opens the pre-filled modal for that event."""
-    config = permissions_helper.verify_organizer_or_fail(event, aws_services)
+    config = permissions_helper.verify_organizer_or_fail(event)
     if isinstance(config, ResponseMessage):
         return config
     organizer_id, event_id = event_helper.split_custom_id(event.get_custom_id(), 2)
@@ -230,7 +230,7 @@ def open_edit_details(event: DiscordEvent, aws_services: AWSServices) -> Respons
 
 def confirm_remove(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage:
     """The Remove button: deletes the event and edits the question into the answer."""
-    config = permissions_helper.verify_organizer_or_fail(event, aws_services)
+    config = permissions_helper.verify_organizer_or_fail(event)
     if isinstance(config, ResponseMessage):
         return config
     organizer_id, event_id = event_helper.split_custom_id(event.get_custom_id(), 2)
@@ -245,7 +245,7 @@ def confirm_remove(event: DiscordEvent, aws_services: AWSServices) -> ResponseMe
 
 def cancel_remove(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage:
     """The Cancel button: changes nothing and clears the buttons."""
-    config = permissions_helper.verify_organizer_or_fail(event, aws_services)
+    config = permissions_helper.verify_organizer_or_fail(event)
     if isinstance(config, ResponseMessage):
         return config
     return ResponseMessage(content=bot_messages.REMOVE_CANCELLED).as_update()

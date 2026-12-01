@@ -6,7 +6,7 @@ access; `details` (src/commands/event/event_commands.py) names the event and
 carries the reply text around the dates.
 """
 import logging
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from typing import Optional
 
 from botocore.exceptions import ClientError
@@ -22,21 +22,39 @@ PK_ORG_PREFIX = "ORG#"
 SK_EVENT_PREFIX = "EVENT#"
 
 
+# MIRROR: src/commands/event/event_helper.py TIMESTAMP_STYLE — keep in sync.
+# https://docs.discord.com/developers/reference (Message Formatting, Timestamp Styles)
+TIMESTAMP_STYLE = "f"
+
+
+# MIRROR: src/utils/message_helper.py get_discord_timestamp — keep in sync.
+def _discord_timestamp(utc_iso: str, style: str) -> Optional[str]:
+    """<t:UNIX:style>, which Discord shows in each reader's own time zone, or
+    None for a value that isn't a time with an offset."""
+    try:
+        dt = datetime.fromisoformat(utc_iso.replace("Z", "+00:00"))
+    except (ValueError, AttributeError, TypeError):
+        return None
+    if dt.tzinfo is None:
+        return None
+    return f"<t:{int(dt.timestamp())}:{style}>"
+
+
 # MIRROR: src/commands/event/event_helper.py describe_dates — keep in sync.
-def describe_dates(start_date: str, end_date: Optional[str]) -> str:
-    """"Sat 12 Dec 2026", or "Sat 12 Dec 2026 to Sun 13 Dec 2026"."""
-    def day(value: str) -> str:
-        d = date.fromisoformat(value)
-        return f"{d:%a} {d.day} {d:%b} {d.year}"
-    if end_date and end_date != start_date:
-        return f"{day(start_date)} to {day(end_date)}"
-    return day(start_date)
+def describe_dates(start_at: str, end_at: Optional[str]) -> str:
+    """The start, or "<start> to <end>", as Discord timestamps. A stored value
+    that isn't a UTC time shows as stored."""
+    def when(value: str) -> str:
+        return _discord_timestamp(value, TIMESTAMP_STYLE) or value
+    if end_at and end_at != start_at:
+        return f"{when(start_at)} to {when(end_at)}"
+    return when(start_at)
 
 
 def handle_startgg_dates(details: dict, aws_services: AWSServices) -> dict:
     head, tail, components = details["head"], details["tail"], details["components"]
     try:
-        start_date, end_date = startgg_api.get_tournament_dates(details["slug"])
+        start_at, end_at = startgg_api.get_tournament_dates(details["slug"])
     except startgg_api.StartggLookupError as e:
         logger.info(f"[startgg_dates] no dates event={details['event_id']}: {e}")
         no_dates = worker_messages.NO_DATES.format(reason=e)
@@ -45,12 +63,12 @@ def handle_startgg_dates(details: dict, aws_services: AWSServices) -> dict:
     try:
         aws_services.dynamodb_table.update_item(
             Key={"PK": PK_ORG_PREFIX + details["organizer_id"], "SK": SK_EVENT_PREFIX + details["event_id"]},
-            UpdateExpression="SET start_date = :start, end_date = :end, updated_at = :now",
+            UpdateExpression="SET start_at = :start, end_at = :end, updated_at = :now",
             # Only the event this lookup was for: still there, still on this link.
             ConditionExpression="attribute_exists(PK) AND event_url = :url",
             ExpressionAttributeValues={
-                ":start": start_date,
-                ":end": end_date,
+                ":start": start_at,
+                ":end": end_at,
                 ":now": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 ":url": details["event_url"],
             },
@@ -62,4 +80,4 @@ def handle_startgg_dates(details: dict, aws_services: AWSServices) -> dict:
         return {"content": worker_messages.EVENT_CHANGED}
 
     logger.info(f"[startgg_dates] saved dates event={details['event_id']}")
-    return {"content": f"{head} · {describe_dates(start_date, end_date)}\n{tail}", "components": components}
+    return {"content": f"{head} · {describe_dates(start_at, end_at)}\n{tail}", "components": components}

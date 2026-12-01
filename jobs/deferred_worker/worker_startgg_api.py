@@ -4,8 +4,7 @@ The token comes from Secrets Manager by name (STARTGG_SECRET_NAME), as Adomi
 reads it (adomi-san-bot src/commands/event/startgg/startgg_api.py).
 """
 import logging
-from datetime import date, datetime
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from datetime import datetime, timezone
 
 import boto3
 import requests
@@ -23,7 +22,6 @@ TOURNAMENT_DATES_QUERY = """
         tournament(slug: $slug) {
             startAt
             endAt
-            timezone
         }
     }
 """
@@ -57,13 +55,21 @@ def _get_startgg_api_token() -> str:
     return _startgg_api_token
 
 
-def _to_date(unix_ts: int, zone: ZoneInfo) -> date:
-    return datetime.fromtimestamp(unix_ts, tz=zone).date()
+def _to_utc(unix_ts: object) -> str | None:
+    """A start.gg time (Unix seconds) as UTC ISO 8601, 2027-02-14T15:00:00Z, or
+    None when it isn't one."""
+    if not isinstance(unix_ts, int) or isinstance(unix_ts, bool):
+        return None
+    try:
+        return datetime.fromtimestamp(unix_ts, tz=timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    except (OverflowError, OSError, ValueError):
+        return None
 
 
 def get_tournament_dates(slug: str) -> tuple[str, str]:
-    """(start_date, end_date) as YYYY-MM-DD, in the tournament's own time zone
-    (UTC if start.gg gives none). Raises StartggLookupError with the reason."""
+    """(start_at, end_at) as UTC ISO 8601, straight from start.gg's startAt and
+    endAt. With no usable endAt, or one before the start, end_at is start_at.
+    Raises StartggLookupError with the reason."""
     headers = {"Authorization": f"Bearer {_get_startgg_api_token()}"}
     logger.info(f"[startgg] POST tournament dates slug={slug!r}")
     try:
@@ -84,13 +90,9 @@ def get_tournament_dates(slug: str) -> tuple[str, str]:
     tournament = (data.get("data") or {}).get("tournament")
     if not tournament:
         raise StartggLookupError(worker_messages.STARTGG_NOT_FOUND)
-    start_at, end_at = tournament.get("startAt"), tournament.get("endAt")
-    if not isinstance(start_at, int):
+    start_at = _to_utc(tournament.get("startAt"))
+    if start_at is None:
         raise StartggLookupError(worker_messages.STARTGG_NO_DATES)
-    try:
-        zone = ZoneInfo(tournament.get("timezone") or "UTC")
-    except (ZoneInfoNotFoundError, ValueError):
-        zone = ZoneInfo("UTC")
-    start = _to_date(start_at, zone)
-    end = _to_date(end_at, zone) if isinstance(end_at, int) else start
-    return start.isoformat(), max(start, end).isoformat()
+    end_at = _to_utc(tournament.get("endAt"))
+    # Same format throughout, so the strings compare as the times do.
+    return start_at, max(start_at, end_at or start_at)

@@ -53,3 +53,15 @@ variable "discord_public_key" {
   description = "Public Key for Discord bot verification"
   type        = string
 }
+
+variable "organizer_role_id" {
+  description = "Discord id of the organizer role (config.env ORGANIZER_ROLE_ID). Empty: every command answers that Teatime isn't set up"
+  type        = string
+  default     = ""
+}
+
+variable "admin_discord_ids" {
+  description = "Admins' Discord user ids, comma-separated (config.env ADMIN_DISCORD_IDS). Empty: every command answers that Teatime isn't set up"
+  type        = string
+  default     = ""
+}

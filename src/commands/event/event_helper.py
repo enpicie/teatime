@@ -4,11 +4,11 @@ import re
 import secrets
 import string
 import unicodedata
-from datetime import date
 from typing import List, Optional, Tuple
 from urllib.parse import urlsplit
 
 import constants
+import utils.message_helper as message_helper
 from commands.models.modal_response import ModalResponse, TextField
 from database.models.event import DATED_TYPES, MAJOR, ONLINE, REGIONAL, Event
 
@@ -230,15 +230,20 @@ def parse_pending(type_code: str, region_code: str, host_id: str, host_name: str
 ##########################################
 # What the replies say                   #
 ##########################################
+# Discord's long date with short time ("February 14, 2027 at 9:00 AM"), which
+# each reader's Discord writes in their own time zone and language:
+# https://docs.discord.com/developers/reference (Message Formatting, Timestamp Styles)
+TIMESTAMP_STYLE = "f"
+
 # MIRROR: jobs/deferred_worker/startgg_dates.py describe_dates — keep in sync.
-def describe_dates(start_date: str, end_date: Optional[str]) -> str:
-    """"Sat 12 Dec 2026", or "Sat 12 Dec 2026 to Sun 13 Dec 2026"."""
-    def day(value: str) -> str:
-        d = date.fromisoformat(value)
-        return f"{d:%a} {d.day} {d:%b} {d.year}"
-    if end_date and end_date != start_date:
-        return f"{day(start_date)} to {day(end_date)}"
-    return day(start_date)
+def describe_dates(start_at: str, end_at: Optional[str]) -> str:
+    """The start, or "<start> to <end>", as Discord timestamps. A stored value
+    that isn't a UTC time shows as stored."""
+    def when(value: str) -> str:
+        return message_helper.get_discord_timestamp(value, TIMESTAMP_STYLE) or value
+    if end_at and end_at != start_at:
+        return f"{when(start_at)} to {when(end_at)}"
+    return when(start_at)
 
 def saved_head(event: Event) -> str:
     """The first lines of a save reply. The worker adds the dates to the last line."""
@@ -258,8 +263,8 @@ def describe_saved(event: Event, notes: List[str]) -> str:
     head = saved_head(event)
     if event.event_type == ONLINE:
         head += f" · {event.frequency}"
-    elif event.start_date:
-        head += f" · {describe_dates(event.start_date, event.end_date)}"
+    elif event.start_at:
+        head += f" · {describe_dates(event.start_at, event.end_at)}"
     else:
         notes = [NO_STARTGG_NOTE, *notes]
     return f"{head}\n{saved_tail(notes)}"
@@ -267,8 +272,8 @@ def describe_saved(event: Event, notes: List[str]) -> str:
 def describe_list_line(event: Event) -> str:
     if event.event_type == ONLINE:
         when = event.frequency
-    elif event.start_date:
-        when = describe_dates(event.start_date, event.end_date)
+    elif event.start_at:
+        when = describe_dates(event.start_at, event.end_at)
     else:
         when = "no dates yet"
     kind = TYPES.get(event.event_type, event.event_type)

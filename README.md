@@ -20,7 +20,7 @@ Discord ──POST──▶ API Gateway ──▶ bot Lambda (src/) ──reply�
 ```
 
 The bot Lambda also uses:
-- **DynamoDB** for organizers, their events and the bot's config ([Database](#database))
+- **DynamoDB** for organizers and their events ([Database](#database))
 - **SQS → deferred worker Lambda** to read a major's or regional's dates from
   start.gg, which can take longer than Discord's 3 seconds ([Deferred work](#deferred-work))
 
@@ -37,67 +37,39 @@ Everything Noah configures, in order. Most of it is by hand, once.
    (Terraform) and `AWS_ROLE_ARN_S3` (artifact upload), which repos in the
    `enpicie` org inherit.
 2. **[config.env](./config.env)** is already filled in: the app name, region
-   `us-east-2`, the artifact bucket and the public key
-   (`DISCORD_PUBLIC_KEY_PROD`, public, safe to commit). Nothing to change.
+   `us-east-2`, the artifact bucket, the public key (`DISCORD_PUBLIC_KEY_PROD`),
+   and who may use the bot:
+   - `ORGANIZER_ROLE_ID`, the organizer role's id;
+   - `ADMIN_DISCORD_IDS`, the admins' Discord user ids, comma-separated
+     (`111,222`).
 
-   Then deploy: push a version tag (`git tag 1.0.0 && git push origin 1.0.0`).
+   All of it is public and safe to commit. The release pipeline passes the
+   last two to the bot Lambda's environment. Until both are set, every command
+   answers that Teatime isn't set up. To change the role or the admins later,
+   edit the file and release again. (Ids: Discord → Settings → Advanced →
+   Developer Mode, then right-click a name or role → Copy ID.)
+3. **Deploy:** push a version tag (`git tag 1.0.0 && git push origin 1.0.0`).
    The Release Pipeline runs the tests, deploys prod, **and registers every
-   command with Discord** (step 6). The next three steps need what the deploy
+   command with Discord** (step 7). The next steps need what the deploy
    creates.
-3. **The start.gg token.** Terraform creates the secret
+4. **The start.gg token.** Terraform creates the secret
    `teatime-startgg-api-token-prod` empty. Put a start.gg API token
    (start.gg → Developer Settings) in it, in the console or with:
 
    ```bash
-   aws secretsmanager put-secret-value --region us-east-2 \
-     --secret-id teatime-startgg-api-token-prod \
-     --secret-string '<start.gg API token>'
+   aws secretsmanager put-secret-value --region us-east-2      --secret-id teatime-startgg-api-token-prod      --secret-string '<start.gg API token>'
    ```
 
    Until it has a value, a major or regional saves without dates and the reply
    says the start.gg token isn't set up.
-4. **Starting data.** [scripts/seed_events.py](./scripts/seed_events.py)
-   writes the `CONFIG` record and the first events into `teatime-data-prod`
-   from one file. `CONFIG` says who may use the bot (`organizer_role_id`, the
-   organizer role) and who is admin (`admin_discord_ids`). Each event is
-   written under its owner (`owner_discord_id`, default the first admin), who
-   can then edit and remove it in Discord like one they posted. Events go
-   through the bot's own rules, and a major's or regional's dates come from
-   start.gg, so do step 3 first.
-
-   Copy the example and fill it in. Discord ids go in quotes (Discord →
-   Settings → Advanced → Developer Mode, then right-click a name → Copy User
-   ID). Then, in Windows PowerShell from the repo, with your AWS login (the
-   same credentials the `aws` CLI uses; set `$env:AWS_PROFILE` for a named
-   profile):
-
-   ```powershell
-   Copy-Item seed\events.example.json seed\events.json
-   $env:PYTHONTZPATH = "$env:APPDATA\Python\Python314\site-packages\tzdata\zoneinfo"
-   .venv\Scripts\python.exe scripts\seed_events.py seed\events.json
-   .venv\Scripts\python.exe scripts\seed_events.py seed\events.json --apply
-   ```
-
-   The first run is a dry run: it prints every record it would write and
-   every problem (a link left out, a failed date lookup, a refused record),
-   and writes nothing. Fix the file until it reads right, then run with
-   `--apply`. Running it again is safe: an event with the same owner and name
-   is updated, never duplicated. `PYTHONTZPATH` points at time zone data,
-   which Windows lacks; without it the script stops, since dates could come
-   out a day off. To use a start.gg token without the secret, set
-   `$env:STARTGG_API_TOKEN`. `seed/events.json` is git-ignored.
-
-   Until `CONFIG` exists, every command answers that Teatime isn't set up
-   yet. Changing the role or the admins later is an edit to the file and
-   another run (or to the record in the console), with no release.
 5. **The interactions URL.** Copy the `interactions_endpoint_url` Terraform
    output (in the deploy job's log) into the Developer Portal → General
    Information → **Interactions Endpoint URL**. It has the shape
    `https://<api-id>.execute-api.us-east-2.amazonaws.com/prod/teatime`. Discord
-   pings it when you save, and the bot answers the ping. Then invite the bot to
-   the organizer server (OAuth2 → URL Generator → scopes `bot` +
-   `applications.commands`) and try `/ping`.
-6. **Registering commands.** Every release registers every command
+   pings it when you save, and the bot answers the ping.
+6. **The invite.** Invite the bot to the organizer server (OAuth2 → URL
+   Generator → scopes `bot` + `applications.commands`) and try `/ping`.
+7. **Registering commands.** Every release registers every command
    automatically, after the deploy. To register by hand instead, run **Register
    Discord Bot Slash Commands** from the Actions tab
    ([Command registration](#command-registration)).
@@ -190,8 +162,12 @@ Error handling:
 |---|---|
 | Event name *, Frequency *, Description, Event link, Community link | Event name *, Event link * (a start.gg tournament), Description, Community link |
 
-A major's or regional's dates are never typed: Teatime reads them from its
-start.gg tournament, on add and whenever its link changes. The reply says
+A major's or regional's dates are never typed: Teatime reads its start and end
+times from its start.gg tournament, on add and whenever its link changes, and
+stores them in UTC. Replies show them as Discord timestamps, which each reader's
+Discord writes in their own time zone (`<t:UNIX:f>`, long date with short time;
+Discord's [message formatting reference](https://docs.discord.com/developers/reference),
+Timestamp Styles). The reply says
 "Saving…" and the [deferred worker](#deferred-work) edits it into the result.
 A link that isn't a start.gg tournament, or a failed lookup, saves the event
 without dates (the page leaves it off) and the reply says why. A start.gg link
@@ -200,13 +176,13 @@ is dropped. Every save replies with an **Edit details** button that reopens
 the form.
 
 Access, checked on every command, button and form:
-1. **The role.** The caller needs `organizer_role_id` from the `CONFIG`
-   record. Discord sends the caller's roles with each interaction, so this
-   needs no bot token. A DM has no roles and is refused.
+1. **The role.** The caller needs the `ORGANIZER_ROLE_ID` role
+   ([Setup](#setup) step 2). Discord sends the caller's roles with each
+   interaction, so this needs no bot token. A DM has no roles and is refused.
 2. **Ownership.** Edit, remove and the buttons act only on the caller's own
    events, and each save checks again. The `event` option lists only those.
    Naming someone as host gives them no rights.
-3. **Admin.** Ids in `admin_discord_ids` edit and remove any event, see every
+3. **Admin.** Ids in `ADMIN_DISCORD_IDS` edit and remove any event, see every
    event in the `event` list, and pass step 1 without the role.
 
 Rules on what is saved ([event_helper.py](./src/commands/event/event_helper.py)):
@@ -225,11 +201,12 @@ There's one DynamoDB table (`teatime-data-prod`) with on-demand billing:
 |---|---|---|
 | `ORG#<organizer_id>` | `PROFILE` | who the organizer is (created on their first event) |
 | `ORG#<organizer_id>` | `EVENT#<event_id>` | one of that organizer's events |
-| `CONFIG` | `CONFIG` | `organizer_role_id` and `admin_discord_ids`, written by the seed script (Setup step 4) |
 
 An event has `event_id`, `organizer_id`, `type`, `region`, `name`,
-`host_discord_id`, `host_name`, then `frequency` (online) or `start_date` and
-`end_date` (major, regional; from start.gg), and optional `description`,
+`host_discord_id`, `host_name`, then `frequency` (online) or `start_at` and
+`end_at` (major, regional; UTC ISO 8601 such as `2027-02-14T15:00:00Z`, straight
+from start.gg's `startAt` and `endAt`; with no `endAt`, `end_at` is `start_at`),
+and optional `description`,
 `event_url` and `community_url`, plus `created_at` and `updated_at`
 ([models/event.py](./src/database/models/event.py)).
 
@@ -297,10 +274,6 @@ end-to-end testing happens on the one (prod) deployment.
 
 Tests never reach AWS or start.gg: [conftest.py](./conftest.py) pins fake AWS
 credentials, moto answers every AWS call, and start.gg is mocked.
-
-Time zones (start.gg dates are read in the tournament's zone) come from the
-system's zone data, which Linux (CI, Lambda) has and Windows lacks. On Windows,
-point `PYTHONTZPATH` at a `tzdata/zoneinfo` directory before running the tests.
 
 ## Conventions
 

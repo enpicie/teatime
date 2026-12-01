@@ -3,7 +3,6 @@
 Key scheme (meltysite docs/events-design.md, section 3):
 - PK = "ORG#<organizer_id>", SK = "PROFILE"            who the organizer is
 - PK = "ORG#<organizer_id>", SK = "EVENT#<event_id>"   one of their events
-- PK = "CONFIG",             SK = "CONFIG"             who may use the bot
 
 Ownership comes from the key: every write names one organizer and touches only
 records under that organizer's PK.
@@ -16,7 +15,6 @@ from mypy_boto3_dynamodb.service_resource import Table
 
 import utils.bot_messages as bot_messages
 from commands.models.response_message import ResponseMessage
-from database.models.bot_config import BotConfig
 from database.models.event import Event
 
 PK_ORG_PREFIX = "ORG#"
@@ -44,17 +42,6 @@ def build_event_key(organizer_id: str, event_id: str) -> dict:
 
 def _is_conditional_check_failure(error: ClientError) -> bool:
     return error.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException"
-
-def get_config_or_fail(table: Table) -> BotConfig | ResponseMessage:
-    """Fetch the CONFIG record. Returns a BotConfig, or a user-facing
-    ResponseMessage if Noah hasn't created it yet."""
-    print("[db] GET CONFIG")
-    response = table.get_item(Key={PK_ATTR: BotConfig.Keys.PK_CONFIG, SK_ATTR: BotConfig.Keys.SK_CONFIG})
-    record = response.get("Item")
-    if not record:
-        print("[db] -> not found CONFIG")
-        return ResponseMessage(content=bot_messages.NOT_SET_UP)
-    return BotConfig.from_dynamodb(record)
 
 def get_event_or_fail(organizer_id: str, event_id: str, table: Table) -> Event | ResponseMessage:
     """Fetch one EVENT record. Returns an Event, or a user-facing ResponseMessage if it doesn't exist."""

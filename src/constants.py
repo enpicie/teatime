@@ -8,6 +8,10 @@ AWS_REGION = os.environ.get("REGION")
 BOT_PUBLIC_KEY = os.environ.get("PUBLIC_KEY")
 DYNAMODB_TABLE_NAME = os.environ.get("DYNAMODB_TABLE_NAME")
 SQS_DEFERRED_WORKER_QUEUE_URL = os.environ.get("DEFERRED_WORKER_QUEUE_URL")
+# Who may use the bot (config.env, through the release workflow). Public values:
+# the organizer role's id, and the admins' Discord user ids, comma-separated.
+ORGANIZER_ROLE_ID = os.environ.get("ORGANIZER_ROLE_ID")
+ADMIN_DISCORD_IDS = os.environ.get("ADMIN_DISCORD_IDS")
 
 ########################################
 # Discord Data Constants              #
