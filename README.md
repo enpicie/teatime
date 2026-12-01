@@ -179,7 +179,12 @@ dates yet, saves the event without dates (the page leaves it off) and the reply
 says why. Changing the link, or switching to online, clears the dates and
 images. A start.gg link
 is stored as `https://www.start.gg/tournament/<slug>`; anything after the slug
-is dropped. Every save replies with an **Edit details** button that reopens
+is dropped. A start.gg short link (`https://www.start.gg/house-party`, with or
+without `/details`) works too: start.gg's API can't look one up, so the worker
+reads the redirect start.gg's website gives for it
+(`/tournament/<slug>/details`) and stores the tournament's own link along with
+the dates. A short link that doesn't lead to a tournament gets no dates, and
+the reply says so. Every save replies with an **Edit details** button that reopens
 the form.
 
 Access, checked on every command, button and form:

@@ -47,7 +47,8 @@ class _AWSServices:
         self.dynamodb_table = table
 
 
-class TestStartggDates(unittest.TestCase):
+class _WorkerCase(unittest.TestCase):
+    """One saved major, moto for AWS, start.gg mocked; no tests of its own."""
     def setUp(self):
         aws_mock = mock_aws()
         aws_mock.start()
@@ -70,6 +71,9 @@ class TestStartggDates(unittest.TestCase):
         post_patcher = patch.object(worker_startgg_api.requests, "post")
         self.mock_post = post_patcher.start()
         self.addCleanup(post_patcher.stop)
+        get_patcher = patch.object(worker_startgg_api.requests, "get")
+        self.mock_get = get_patcher.start()
+        self.addCleanup(get_patcher.stop)
 
     def run_job(self, details=None):
         return startgg_dates.handle_startgg_dates(details or DETAILS, _AWSServices(self.table))
@@ -77,6 +81,20 @@ class TestStartggDates(unittest.TestCase):
     def saved(self):
         return self.table.get_item(Key={"PK": f"ORG#{ORG}", "SK": f"EVENT#{EVENT_ID}"}).get("Item")
 
+    def key(self):
+        return {"PK": f"ORG#{ORG}", "SK": f"EVENT#{EVENT_ID}"}
+
+    def set_saved(self, **values):
+        names = ", ".join(f"{k} = :{k}" for k in values)
+        self.table.update_item(Key=self.key(), UpdateExpression=f"SET {names}",
+                               ExpressionAttributeValues={f":{k}": v for k, v in values.items()})
+
+    def answer(self, images):
+        self.mock_post.return_value = _startgg_answer(
+            {"startAt": _ts(2027, 2, 14, 15), "endAt": _ts(2027, 2, 17, 5), "images": images})
+
+
+class TestStartggDates(_WorkerCase):
     def test_times_are_saved_in_utc_and_the_reply_carries_discord_timestamps(self):
         self.mock_post.return_value = _startgg_answer({"startAt": _ts(2027, 2, 14, 15), "endAt": _ts(2027, 2, 17, 5)})
         result = self.run_job()
@@ -96,6 +114,9 @@ class TestStartggDates(unittest.TestCase):
         self.assertRegex(kwargs["json"]["query"], r"images\s*\{\s*url\s+type\s*\}")
         self.assertEqual(kwargs["headers"]["Authorization"], "Bearer startgg-test-token")
         self.assertEqual(kwargs["timeout"], 10)
+        # A tournament link needs no redirect, and keeps its link.
+        self.mock_get.assert_not_called()
+        self.assertEqual(saved["event_url"], URL)
 
     def test_no_usable_end_uses_the_start(self):
         for end_at in (None, "soon", True, _ts(2027, 2, 14, 14)):
@@ -153,19 +174,6 @@ class TestStartggDates(unittest.TestCase):
         result = self.run_job()
         self.assertEqual(result, {"content": worker_messages.EVENT_CHANGED})
         self.assertNotIn("start_at", self.saved())
-
-
-    def key(self):
-        return {"PK": f"ORG#{ORG}", "SK": f"EVENT#{EVENT_ID}"}
-
-    def set_saved(self, **values):
-        names = ", ".join(f"{k} = :{k}" for k in values)
-        self.table.update_item(Key=self.key(), UpdateExpression=f"SET {names}",
-                               ExpressionAttributeValues={f":{k}": v for k, v in values.items()})
-
-    def answer(self, images):
-        self.mock_post.return_value = _startgg_answer(
-            {"startAt": _ts(2027, 2, 14, 15), "endAt": _ts(2027, 2, 17, 5), "images": images})
 
     def test_profile_becomes_the_icon_and_banner_the_banner_and_the_reply_leaves_them_out(self):
         self.answer(IMAGES)
@@ -268,6 +276,98 @@ class TestStartggDates(unittest.TestCase):
         self.assertEqual(self.run_job(), {"content": worker_messages.EVENT_CHANGED})
         self.assertNotIn("icon_url", self.saved())
         self.assertNotIn("banner_url", self.saved())
+
+
+class TestShortLinks(_WorkerCase):
+    """A short link (www.start.gg/house-party) is resolved through start.gg's
+    redirect, mocked at requests.get, before the lookup."""
+    SHORT_URL = "https://www.start.gg/house-party"
+    SHORT_DETAILS = {**DETAILS, "event_url": SHORT_URL, "slug": None, "short_name": "house-party"}
+
+    def setUp(self):
+        super().setUp()
+        self.set_saved(event_url=self.SHORT_URL)
+
+    def redirect(self, location, status=307):
+        self.mock_get.side_effect = None
+        self.mock_get.return_value = Mock(status_code=status, headers={"Location": location} if location else {})
+
+    def test_a_short_link_becomes_the_tournament_link_with_its_dates_and_images(self):
+        self.redirect("/tournament/house-party-eight-crazy-fights/details")
+        self.answer(IMAGES)
+        result = self.run_job(self.SHORT_DETAILS)
+
+        saved = self.saved()
+        self.assertEqual(saved["event_url"], "https://www.start.gg/tournament/house-party-eight-crazy-fights")
+        self.assertEqual(saved["start_at"], "2027-02-14T15:00:00Z")
+        self.assertEqual((saved["icon_url"], saved["banner_url"]), (ICON, BANNER))
+        self.assertIn(f"(North America, Major) · <t:{_ts(2027, 2, 14, 15)}:f>", result["content"])
+
+        self.assertEqual(self.mock_get.call_args.args[0], "https://www.start.gg/house-party")
+        self.assertIs(self.mock_get.call_args.kwargs["allow_redirects"], False)
+        self.assertEqual(self.mock_get.call_args.kwargs["timeout"], 10)
+        self.assertEqual(self.mock_post.call_args.kwargs["json"]["variables"],
+                         {"slug": "house-party-eight-crazy-fights"})
+
+    def test_every_redirect_status_and_an_absolute_location_are_followed(self):
+        for status in (301, 302, 303, 307, 308):
+            for location in ("/tournament/house-party-eight-crazy-fights",
+                             "https://start.gg/tournament/house-party-eight-crazy-fights/register"):
+                with self.subTest(status=status, location=location):
+                    self.set_saved(event_url=self.SHORT_URL)
+                    self.redirect(location, status)
+                    self.answer(IMAGES)
+                    self.run_job(self.SHORT_DETAILS)
+                    self.assertEqual(self.saved()["event_url"],
+                                     "https://www.start.gg/tournament/house-party-eight-crazy-fights")
+
+    def test_a_short_link_that_leads_nowhere_saves_nothing_and_says_why(self):
+        reason = worker_messages.STARTGG_NOT_A_TOURNAMENT
+        cases = {
+            "not found": (None, 404, reason),
+            "a page, no redirect": (None, 200, reason),
+            "no location": (None, 307, reason),
+            "a league": ("/league/melty-league/details", 307, reason),
+            "a hub": ("/hub/melty", 307, reason),
+            "tournament with no slug": ("/tournament/", 307, reason),
+            "a slug start.gg doesn't use": ("/tournament/Evil_Slug", 307, reason),
+            "another site": ("https://evil.example/tournament/x", 307, reason),
+            "a start.gg look-alike": ("https://start.gg.evil.example/tournament/x", 307, reason),
+            "http": ("http://www.start.gg/tournament/x", 307, reason),
+        }
+        for case, (location, status, expected) in cases.items():
+            with self.subTest(case=case):
+                self.redirect(location, status)
+                self.mock_post.reset_mock()
+                result = self.run_job(self.SHORT_DETAILS)
+                self.assertIn(worker_messages.NO_DATES.format(reason=expected), result["content"])
+                saved = self.saved()
+                self.assertEqual(saved["event_url"], self.SHORT_URL)
+                self.assertNotIn("start_at", saved)
+                self.mock_post.assert_not_called()
+
+    def test_start_gg_unreachable_for_the_redirect_says_so(self):
+        self.mock_get.side_effect = requests.ConnectionError("down")
+        result = self.run_job(self.SHORT_DETAILS)
+        self.assertIn(worker_messages.STARTGG_UNAVAILABLE, result["content"])
+        self.assertEqual(self.saved()["event_url"], self.SHORT_URL)
+
+    def test_a_short_name_the_bot_wouldnt_send_is_never_requested(self):
+        for short_name in (None, "", "../tournament/x", "a/b", "house party", "x" * 101):
+            with self.subTest(short_name=short_name):
+                result = self.run_job({**self.SHORT_DETAILS, "short_name": short_name})
+                self.assertIn(worker_messages.STARTGG_NOT_A_TOURNAMENT, result["content"])
+        self.mock_get.assert_not_called()
+        self.mock_post.assert_not_called()
+
+    def test_a_short_link_changed_meanwhile_is_left_alone(self):
+        self.redirect("/tournament/house-party-eight-crazy-fights/details")
+        self.answer(IMAGES)
+        self.set_saved(event_url="https://www.start.gg/tournament/evo-2027")
+        self.assertEqual(self.run_job(self.SHORT_DETAILS), {"content": worker_messages.EVENT_CHANGED})
+        saved = self.saved()
+        self.assertEqual(saved["event_url"], "https://www.start.gg/tournament/evo-2027")
+        self.assertNotIn("start_at", saved)
 
 
 if __name__ == "__main__":

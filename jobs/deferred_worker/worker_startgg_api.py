@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import boto3
 import requests
@@ -20,6 +20,20 @@ import worker_messages
 logger = logging.getLogger()
 
 STARTGG_API_URL = "https://api.start.gg/gql/alpha"
+
+# A short link (www.start.gg/house-party) names no tournament the API knows:
+# tournament(slug:) answers null for it, and the API has no lookup by short
+# name. start.gg's website redirects it to /tournament/<slug>/details, so the
+# worker reads that redirect without following it.
+STARTGG_SITE_URL = "https://www.start.gg/{short_name}"
+STARTGG_SITE_HOSTS = ("start.gg", "www.start.gg")
+REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+# MIRROR: src/commands/event/event_helper.py STARTGG_TOURNAMENT_URL — keep in sync.
+STARTGG_TOURNAMENT_URL = "https://www.start.gg/tournament/{slug}"
+# MIRROR: src/commands/event/event_helper.py _STARTGG_SLUG_PATTERN — keep in sync.
+_STARTGG_SLUG_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+# MIRROR: src/commands/event/event_helper.py _STARTGG_SHORT_NAME_PATTERN — keep in sync.
+_STARTGG_SHORT_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,99}$")
 
 # Tournament.images(type: String): [Image], Image { url: String, type: String }
 # (https://developer.start.gg/reference/tournament.doc.html, image.doc.html).
@@ -116,6 +130,33 @@ def _image_urls(images: object) -> dict[str, str | None]:
         if isinstance(image, dict) and isinstance(image.get("type"), str):
             first.setdefault(image["type"], image.get("url"))
     return {image_type: _image_url(url) for image_type, url in first.items()}
+
+
+def resolve_short_name(short_name: str) -> str:
+    """The tournament slug a start.gg short link leads to, read from the
+    website's redirect. Raises StartggLookupError with the reason."""
+    if not isinstance(short_name, str) or not _STARTGG_SHORT_NAME_PATTERN.match(short_name):
+        raise StartggLookupError(worker_messages.STARTGG_NOT_A_TOURNAMENT)
+    url = STARTGG_SITE_URL.format(short_name=short_name)
+    logger.info(f"[startgg] GET short link {url!r}")
+    try:
+        response = requests.get(url, allow_redirects=False, timeout=10, headers={"User-Agent": "teatime-bot"})
+    except requests.RequestException as e:
+        logger.error(f"[startgg] short link request failed {url!r}: {type(e).__name__}")
+        raise StartggLookupError(worker_messages.STARTGG_UNAVAILABLE) from e
+    if response.status_code not in REDIRECT_STATUSES:
+        logger.info(f"[startgg] short link {url!r} answered {response.status_code}, no redirect")
+        raise StartggLookupError(worker_messages.STARTGG_NOT_A_TOURNAMENT)
+    try:
+        target = urlsplit(urljoin(url, response.headers.get("Location") or ""))
+    except ValueError:
+        target = None
+    segments = [s for s in target.path.split("/") if s] if target else []
+    if (not target or target.scheme != "https" or (target.hostname or "").lower() not in STARTGG_SITE_HOSTS
+            or len(segments) < 2 or segments[0] != "tournament" or not _STARTGG_SLUG_PATTERN.match(segments[1])):
+        logger.info(f"[startgg] short link {url!r} leads elsewhere: {response.headers.get('Location')!r}")
+        raise StartggLookupError(worker_messages.STARTGG_NOT_A_TOURNAMENT)
+    return segments[1]
 
 
 def get_tournament(slug: str) -> Tournament:

@@ -337,6 +337,21 @@ class TestAddDated(EventTestCase):
         self.assertEqual(details["components"][0]["components"][0]["custom_id"], f"event-details|{self.ref()}")
         self.assertEqual((details["start_at"], details["end_at"]), (None, None))
 
+    def test_a_startgg_short_link_goes_to_the_worker_to_be_resolved(self):
+        response = self.add("regional", details={**MAJOR_DETAILS, "event_url": "https://www.start.gg/House-Party/details"})
+        self.assertEqual(response["data"]["content"], bot_messages.SAVING)
+        [saved] = self.events()
+        self.assertEqual(saved["event_url"], "https://www.start.gg/house-party")
+        [job] = self.queued()
+        details = job["details"]
+        self.assertEqual((details["slug"], details["short_name"]), (None, "house-party"))
+        self.assertEqual(details["event_url"], saved["event_url"])
+
+    def test_a_tournament_link_sends_no_short_name(self):
+        self.add("major")
+        [job] = self.queued()
+        self.assertIsNone(job["details"]["short_name"])
+
     def test_non_startgg_link_saves_without_dates_and_says_why(self):
         response = self.add("regional", details={**MAJOR_DETAILS, "event_url": "https://challonge.com/abc"})
         self.assertIn("isn't a start.gg tournament", response["data"]["content"])

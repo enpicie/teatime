@@ -77,8 +77,9 @@ def _saved_reply(saved: Event, notes: list) -> ResponseMessage:
     )
 
 def _needs_lookup(saved: Event) -> bool:
-    """A major or regional whose link is a start.gg tournament."""
-    return saved.event_type in DATED_TYPES and event_helper.startgg_slug(saved.event_url) is not None
+    """A major or regional whose link is a start.gg tournament or short link."""
+    return saved.event_type in DATED_TYPES and bool(
+        event_helper.startgg_slug(saved.event_url) or event_helper.startgg_short_name(saved.event_url))
 
 def _reply_after_save(event: DiscordEvent, aws_services: AWSServices, saved: Event, notes: list) -> ResponseMessage:
     """Reply now, or hand the start.gg lookup (dates and images) to the
@@ -90,6 +91,8 @@ def _reply_after_save(event: DiscordEvent, aws_services: AWSServices, saved: Eve
         "event_id": saved.event_id,
         "event_url": saved.event_url,
         "slug": event_helper.startgg_slug(saved.event_url),
+        # Set when the link is a short link: the worker finds the slug first.
+        "short_name": event_helper.startgg_short_name(saved.event_url),
         "head": event_helper.saved_head(saved),
         "tail": event_helper.saved_tail(notes),
         "components": event_helper.edit_details_buttons(saved),

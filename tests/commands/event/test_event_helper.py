@@ -79,6 +79,24 @@ class TestLinks(unittest.TestCase):
                 self.assertIsNone(event_helper.startgg_slug(url))
         self.assertEqual(event_helper.normalize_event_url("https://challonge.com/x"), "https://challonge.com/x")
 
+    def test_startgg_short_links_are_trimmed_to_the_short_name(self):
+        expected = "https://www.start.gg/house-party"
+        for url in ("https://www.start.gg/house-party", "https://start.gg/house-party",
+                    "https://www.start.gg/House-Party/details", "https://www.start.gg/house-party/?x=1#y"):
+            with self.subTest(url=url):
+                self.assertEqual(event_helper.startgg_short_name(url), "house-party")
+                self.assertIsNone(event_helper.startgg_slug(url))
+                self.assertEqual(event_helper.normalize_event_url(url), expected)
+        self.assertEqual(event_helper.startgg_short_name("https://www.start.gg/melty_weekly"), "melty_weekly")
+
+    def test_tournament_links_and_other_sites_are_not_short_links(self):
+        for url in ("https://www.start.gg/tournament/frosty-faustings-xix-2027", "https://www.start.gg/tournament/",
+                    "https://www.start.gg/", "https://start.gg", "https://smash.start.gg/house-party",
+                    "https://challonge.com/house-party", "https://www.start.gg/house%20party",
+                    "https://www.start.gg/" + "x" * 101, None, ""):
+            with self.subTest(url=url):
+                self.assertIsNone(event_helper.startgg_short_name(url))
+
 
 class TestTextFields(unittest.TestCase):
     def test_caps_are_the_designs(self):

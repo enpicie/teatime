@@ -58,11 +58,15 @@ def describe_dates(start_at: str, end_at: Optional[str]) -> str:
 IMAGE_FIELDS = ("icon_url", "banner_url")
 
 
-def _update(tournament: startgg_api.Tournament) -> tuple[str, dict]:
+def _update(tournament: startgg_api.Tournament, tournament_url: Optional[str] = None) -> tuple[str, dict]:
     """(UpdateExpression, values) that set the dates and each image the
-    tournament has, and remove each image it lacks."""
+    tournament has, remove each image it lacks, and, for a short link, set
+    the event link to the tournament's own."""
     values = {":start": tournament.start_at, ":end": tournament.end_at}
     sets = ["start_at = :start", "end_at = :end", "updated_at = :now"]
+    if tournament_url:
+        sets.append("event_url = :tournament_url")
+        values[":tournament_url"] = tournament_url
     removes = []
     for name in IMAGE_FIELDS:
         url = getattr(tournament, name)
@@ -90,13 +94,19 @@ def _failed_lookup_reply(details: dict, reason: str) -> dict:
 
 def handle_startgg_dates(details: dict, aws_services: AWSServices) -> dict:
     head, tail, components = details["head"], details["tail"], details["components"]
+    # A short link becomes the tournament's own link in the same write.
+    tournament_url = None
     try:
-        tournament = startgg_api.get_tournament(details["slug"])
+        slug = details.get("slug")
+        if not slug:
+            slug = startgg_api.resolve_short_name(details.get("short_name"))
+            tournament_url = startgg_api.STARTGG_TOURNAMENT_URL.format(slug=slug)
+        tournament = startgg_api.get_tournament(slug)
     except startgg_api.StartggLookupError as e:
         logger.info(f"[startgg_dates] lookup failed event={details['event_id']}: {e}")
         return _failed_lookup_reply(details, str(e))
 
-    expression, values = _update(tournament)
+    expression, values = _update(tournament, tournament_url)
     try:
         aws_services.dynamodb_table.update_item(
             Key={"PK": PK_ORG_PREFIX + details["owner_id"], "SK": SK_EVENT_PREFIX + details["event_id"]},

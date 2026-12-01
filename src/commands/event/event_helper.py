@@ -28,7 +28,9 @@ TYPES = {ONLINE: "Online", MAJOR: "Major", REGIONAL: "Regional"}
 # Noah adds hosts here as organizers need them.
 LINK_HOSTS = ("start.gg", "challonge.com", "tonamel.com", "discord.gg", "discord.com", "discordapp.com")
 STARTGG_HOSTS = ("start.gg", "www.start.gg")
+# MIRROR: jobs/deferred_worker/worker_startgg_api.py STARTGG_TOURNAMENT_URL — keep in sync.
 STARTGG_TOURNAMENT_URL = "https://www.start.gg/tournament/{slug}"
+STARTGG_SHORT_URL = "https://www.start.gg/{short_name}"
 
 NAME_MAX = 80
 FREQUENCY_MAX = 60
@@ -63,7 +65,10 @@ _REGION_CODES = {region: str(i) for i, region in enumerate(REGIONS)}
 _OWNER_ID_PATTERN = re.compile(r"^[A-Za-z0-9]{1,40}$")
 _EVENT_ID_PATTERN = re.compile(r"^[a-z0-9]{1,20}$")
 _DISCORD_ID_PATTERN = re.compile(r"^\d{1,20}$")
+# MIRROR: jobs/deferred_worker/worker_startgg_api.py _STARTGG_SLUG_PATTERN — keep in sync.
 _STARTGG_SLUG_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+# MIRROR: jobs/deferred_worker/worker_startgg_api.py _STARTGG_SHORT_NAME_PATTERN — keep in sync.
+_STARTGG_SHORT_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,99}$")
 _EVENT_ID_ALPHABET = string.ascii_lowercase + string.digits
 _EVENT_ID_LENGTH = 6
 
@@ -147,11 +152,29 @@ def startgg_slug(link: Optional[str]) -> Optional[str]:
     slug = segments[1].lower()
     return slug if _STARTGG_SLUG_PATTERN.match(slug) else None
 
+def startgg_short_name(link: Optional[str]) -> Optional[str]:
+    """The short name of a start.gg short link (https://www.start.gg/house-party,
+    with or without a page after it such as /details), or None. Only start.gg's
+    own redirect says which tournament it leads to, so the worker follows it.
+    A tournament link is not a short link."""
+    if not link or startgg_slug(link):
+        return None
+    parts = urlsplit(link)
+    segments = [s for s in parts.path.split("/") if s]
+    if (parts.hostname or "").lower() not in STARTGG_HOSTS or not segments or segments[0].lower() == "tournament":
+        return None
+    short_name = segments[0].lower()
+    return short_name if _STARTGG_SHORT_NAME_PATTERN.match(short_name) else None
+
 def normalize_event_url(link: Optional[str]) -> Optional[str]:
-    """A start.gg tournament link becomes https://www.start.gg/tournament/<slug>,
-    silently dropping any page after the slug. Other links are kept as they are."""
+    """A start.gg tournament link becomes https://www.start.gg/tournament/<slug>
+    and a short link https://www.start.gg/<short name>, silently dropping any
+    page after it. Other links are kept as they are."""
     slug = startgg_slug(link)
-    return STARTGG_TOURNAMENT_URL.format(slug=slug) if slug else link
+    if slug:
+        return STARTGG_TOURNAMENT_URL.format(slug=slug)
+    short_name = startgg_short_name(link)
+    return STARTGG_SHORT_URL.format(short_name=short_name) if short_name else link
 
 def check_text_fields(values: dict, event_type: str) -> Tuple[dict, List[str]]:
     """Checks the modal's fields for this type. Returns (fields to save, notes
