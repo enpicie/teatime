@@ -20,7 +20,7 @@ ADMIN_DISCORD_IDS = os.environ.get("ADMIN_DISCORD_IDS")
 PING_PONG_RESPONSE = { "type": 1 }
 
 # Buttons and modals are routed by the part of their custom_id before the first
-# separator, e.g. "event-details|<organizer_id>|<event_id>".
+# separator, e.g. "event-details|<owner_id>|<event_id>".
 CUSTOM_ID_SEPARATOR = "|"
 
 ########################################

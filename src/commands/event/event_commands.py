@@ -2,8 +2,9 @@
 
 Each handler is the same short flow: the role check, the ownership check where
 an event is named, the input rules, then one DynamoDB read or write. A major
-or regional with a start.gg link also hands the date lookup to the deferred
-worker, which edits the "Saving…" reply into the result.
+or regional with a start.gg link also hands the lookup of its dates and images
+to the deferred worker on every save, which edits the "Saving…" reply into the
+result.
 
 An online event has an organizer, the person the page shows; a major or
 regional has none. The organizer is shown only and gives no rights: the
@@ -75,11 +76,14 @@ def _saved_reply(saved: Event, notes: list) -> ResponseMessage:
         components=event_helper.edit_details_buttons(saved),
     )
 
-def _reply_after_save(event: DiscordEvent, aws_services: AWSServices, saved: Event, notes: list,
-                      needs_dates: bool) -> ResponseMessage:
-    """Reply now, or hand the start.gg date lookup to the deferred worker and
-    reply "Saving…" for it to edit."""
-    if not needs_dates:
+def _needs_lookup(saved: Event) -> bool:
+    """A major or regional whose link is a start.gg tournament."""
+    return saved.event_type in DATED_TYPES and event_helper.startgg_slug(saved.event_url) is not None
+
+def _reply_after_save(event: DiscordEvent, aws_services: AWSServices, saved: Event, notes: list) -> ResponseMessage:
+    """Reply now, or hand the start.gg lookup (dates and images) to the
+    deferred worker and reply "Saving…" for it to edit."""
+    if not _needs_lookup(saved):
         return _saved_reply(saved, notes)
     details = {
         "owner_id": saved.owner_id,
@@ -89,6 +93,9 @@ def _reply_after_save(event: DiscordEvent, aws_services: AWSServices, saved: Eve
         "head": event_helper.saved_head(saved),
         "tail": event_helper.saved_tail(notes),
         "components": event_helper.edit_details_buttons(saved),
+        # The dates it keeps if the lookup fails, for the reply to show.
+        "start_at": saved.start_at,
+        "end_at": saved.end_at,
     }
     try:
         deferred_dispatch.dispatch(STARTGG_DATES_JOB, event, aws_services, details)
@@ -197,14 +204,14 @@ def submit_new(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessag
     table = aws_services.dynamodb_table
     db_helper.put_new_event(new_event, table)
     print(f"[event] Added org={owner_id} event={new_event.event_id}")
-    needs_dates = event_type in DATED_TYPES and event_helper.startgg_slug(new_event.event_url) is not None
-    return _reply_after_save(event, aws_services, new_event, notes, needs_dates)
+    return _reply_after_save(event, aws_services, new_event, notes)
 
 def submit_edit(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage:
     """The edit modal: saves the fields and any new type, region or organizer.
-    A major or regional keeps no organizer. A major or regional whose link
-    changed, or that has no dates yet, gets its dates from start.gg again;
-    until then it has none."""
+    A major or regional keeps no organizer. A major or regional with a start.gg
+    link gets its dates and images from start.gg again on every save; one whose
+    link changed, or that was online, has none until then. An online event has
+    neither."""
     config = permissions_helper.verify_organizer_or_fail(event)
     if isinstance(config, ResponseMessage):
         return config
@@ -223,20 +230,16 @@ def submit_edit(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessa
     saved.organizer_discord_id, saved.organizer_name = organizer or (None, None)
     for key, value in fields.items():
         setattr(saved, key, value)
-    needs_dates = False
-    if event_type == ONLINE:
-        saved.start_at = saved.end_at = None
-    else:
+    if event_type == ONLINE or link_changed or not type_was_dated:
+        saved.start_at = saved.end_at = saved.icon_url = saved.banner_url = None
+    if event_type != ONLINE:
         saved.frequency = None
-        if link_changed or not type_was_dated:
-            saved.start_at = saved.end_at = None
-        needs_dates = event_helper.startgg_slug(saved.event_url) is not None and not saved.start_at
     saved.updated_at = _timestamp()
 
     if not db_helper.put_existing_event(saved, aws_services.dynamodb_table):
         return ResponseMessage(content=bot_messages.EVENT_NOT_FOUND)
     print(f"[event] Saved org={saved.owner_id} event={saved.event_id}")
-    return _reply_after_save(event, aws_services, saved, notes, needs_dates)
+    return _reply_after_save(event, aws_services, saved, notes)
 
 
 ##########################################

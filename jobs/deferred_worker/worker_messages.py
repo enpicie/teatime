@@ -9,6 +9,10 @@ NO_DATES = (
     "No dates: {reason}. It won't show on the events page until it has them; "
     "use Edit details to check the link and save again."
 )
+DATES_KEPT = (
+    "I couldn't check start.gg for changes: {reason}. "
+    "I kept the dates it had; save again to retry."
+)
 
 STARTGG_UNAVAILABLE = "I couldn't get an answer from start.gg"
 STARTGG_NOT_FOUND = "start.gg has no tournament at that link"

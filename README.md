@@ -163,14 +163,21 @@ regional drops its organizer. The form
 | Event name *, Frequency *, Description, Event link, Community link | Event name *, Event link * (a start.gg tournament), Description, Community link |
 
 A major's or regional's dates are never typed: Teatime reads its start and end
-times from its start.gg tournament, on add and whenever its link changes, and
-stores them in UTC. Replies show them as Discord timestamps, which each reader's
+times from its start.gg tournament, on add and on every save, and stores them
+in UTC. The same lookup stores links to the tournament's images, kept for the
+events page and never shown in replies: start.gg's `profile` image becomes
+`icon_url` and its `banner` image `banner_url` (the first of each), only when
+the link is `https` on `images.start.gg` exactly, at most 2000 characters, with
+no login or port. An image the tournament no longer has is removed. A failed
+lookup changes nothing, and the reply keeps the dates the event already had. Replies show them as Discord timestamps, which each reader's
 Discord writes in their own time zone (`<t:UNIX:f>`, long date with short time;
 Discord's [message formatting reference](https://docs.discord.com/developers/reference),
 Timestamp Styles). The reply says
 "Saving…" and the [deferred worker](#deferred-work) edits it into the result.
-A link that isn't a start.gg tournament, or a failed lookup, saves the event
-without dates (the page leaves it off) and the reply says why. A start.gg link
+A link that isn't a start.gg tournament, or a failed lookup on an event with no
+dates yet, saves the event without dates (the page leaves it off) and the reply
+says why. Changing the link, or switching to online, clears the dates and
+images. A start.gg link
 is stored as `https://www.start.gg/tournament/<slug>`; anything after the slug
 is dropped. Every save replies with an **Edit details** button that reopens
 the form.
@@ -204,7 +211,9 @@ There's one DynamoDB table (`teatime-data-prod`) with on-demand billing:
 An event has `event_id`, `owner_id` (who posted it), `type`, `region`, `name`,
 then `organizer_discord_id`, `organizer_name` and `frequency` (online) or
 `start_at` and `end_at` (major, regional; UTC ISO 8601 such as `2027-02-14T15:00:00Z`, straight
-from start.gg's `startAt` and `endAt`; with no `endAt`, `end_at` is `start_at`),
+from start.gg's `startAt` and `endAt`; with no `endAt`, `end_at` is `start_at`)
+and optional `icon_url` and `banner_url` (major, regional; links to the start.gg
+tournament's `profile` and `banner` images, stored only when there is one),
 and optional `description`,
 `event_url` and `community_url`, plus `created_at` and `updated_at`
 ([models/event.py](./src/database/models/event.py)).
@@ -228,14 +237,14 @@ does.
 Discord drops any reply that takes longer than **3 seconds**, and a start.gg
 lookup can take longer. So saving a major or regional is split in two:
 
-1. **Bot Lambda:** check access and the form, save the event without dates,
-   call `deferred_dispatch.dispatch("startgg-dates", event, aws_services, details)`,
+1. **Bot Lambda:** check access and the form, save the event (keeping its dates
+   and images unless the link changed), call `deferred_dispatch.dispatch("startgg-dates", event, aws_services, details)`,
    and reply "Saving…".
 2. **Worker Lambda** ([jobs/deferred_worker/](./jobs/deferred_worker/)): SQS
    triggers it with the interaction and the details. It reads the tournament's
-   dates from start.gg (token from the Secrets Manager secret named by
-   `STARTGG_SECRET_NAME`), writes them only if the event still exists with the
-   same link, and edits the "Saving…" reply into the result.
+   dates and images from start.gg (token from the Secrets Manager secret named by
+   `STARTGG_SECRET_NAME`), writes them in one update only if the event still
+   exists with the same link, and edits the "Saving…" reply into the result.
 
 The edit is authenticated by the interaction's own token, which is valid for
 15 minutes, so the worker doesn't need the bot token. The worker is packaged

@@ -26,6 +26,9 @@ NAMED = "300000000000000003"  # someone named as an event's organizer
 # 14 Feb 2027 15:00 UTC to 17 Feb 2027 05:00 UTC, as start.gg's startAt/endAt.
 START_AT, START_UNIX = "2027-02-14T15:00:00Z", 1802617200
 END_AT, END_UNIX = "2027-02-17T05:00:00Z", 1802840400
+ICON = "https://images.start.gg/images/tournament/953720/image-icon.jpg"
+BANNER = "https://images.start.gg/images/tournament/953720/image-banner.jpg"
+IMAGE_FIELDS = ("icon_url", "banner_url")
 
 ONLINE_DETAILS = {"name": "Melty Mondays", "frequency": "Every Monday",
                   "description": "Weekly netplay bracket, all levels welcome.",
@@ -38,6 +41,8 @@ ORGANIZER_FIELDS = ("organizer_discord_id", "organizer_name")
 # Attribute names from before host became organizer and the owner attribute became owner_id.
 LEGACY_FIELDS = ("organizer_id", "host_discord_id", "host_name")
 DEFAULT = object()
+OLD_PROFILE = {"PK": f"ORG#d{ORGANIZER}", "SK": "PROFILE", "organizer_id": f"d{ORGANIZER}",
+               "name": "melty-na", "discord_user_id": ORGANIZER, "key_hash": "not-a-real-hash"}
 
 
 def _body(user_id: str, data: dict, interaction_type: int, roles=None, dm=False) -> dict:
@@ -110,6 +115,9 @@ class EventTestCase(unittest.TestCase):
         self.queue = boto3.resource("sqs", region_name="us-east-1").create_queue(QueueName="test-queue")
         self.aws = _AWSServices(self.table, self.queue)
         self.set_config(ROLE_ID, ADMIN)
+        # An organizer PROFILE item as Teatime 1.1.3 and earlier wrote it. Old ones
+        # are still in the live table, under the same PK as their owner's events.
+        self.table.put_item(Item=OLD_PROFILE)
 
     def set_config(self, role_id, admin_ids):
         """The two values the Lambda reads from its environment (config.env)."""
@@ -216,7 +224,9 @@ class TestAddOnline(EventTestCase):
     def test_adding_writes_only_event_records(self):
         self.add()
         self.add()
-        keys = [(i["PK"], i["SK"][:len("EVENT#")]) for i in self.table.scan()["Items"]]
+        items = self.table.scan()["Items"]
+        self.assertIn(OLD_PROFILE, items)  # the seeded one, untouched
+        keys = [(i["PK"], i["SK"][:len("EVENT#")]) for i in items if i != OLD_PROFILE]
         self.assertEqual(keys, [(f"ORG#d{ORGANIZER}", "EVENT#")] * 2)
 
     def test_bad_choices_get_a_private_reply_and_no_modal(self):
@@ -325,6 +335,7 @@ class TestAddDated(EventTestCase):
         self.assertIn("https://<site>/events/", details["tail"])
         self.assertNotIn(bot_messages.ORGANIZER_NOT_LISTED, details["tail"])
         self.assertEqual(details["components"][0]["components"][0]["custom_id"], f"event-details|{self.ref()}")
+        self.assertEqual((details["start_at"], details["end_at"]), (None, None))
 
     def test_non_startgg_link_saves_without_dates_and_says_why(self):
         response = self.add("regional", details={**MAJOR_DETAILS, "event_url": "https://challonge.com/abc"})
@@ -541,19 +552,16 @@ class TestEdit(EventTestCase):
         for absent in ORGANIZER_FIELDS:
             self.assertNotIn(absent, saved)
 
-    def test_changing_major_to_online_drops_the_dates(self):
-        self.add("major")
-        self.table.update_item(Key={"PK": f"ORG#d{ORGANIZER}", "SK": f"EVENT#{self.ref().split('|')[1]}"},
-                               UpdateExpression="SET start_at = :s, end_at = :e",
-                               ExpressionAttributeValues={":s": START_AT, ":e": END_AT})
-        self.queued()
+    def test_changing_major_to_online_drops_the_dates_and_images(self):
+        self._major_with_dates()
         modal, response = self.edit({"type": "online"}, ONLINE_DETAILS, organizer=NAMED)
         self.assertEqual(modal["data"]["title"], "Edit online event")
         [saved] = self.events()
         self.assertEqual((saved["type"], saved["frequency"]), ("online", "Every Monday"))
         self.assertEqual((saved["organizer_discord_id"], saved["organizer_name"]), (NAMED, "Melty NA"))
-        self.assertNotIn("start_at", saved)
-        self.assertNotIn("end_at", saved)
+        for absent in ("start_at", "end_at", *IMAGE_FIELDS):
+            self.assertNotIn(absent, saved)
+        self.assertEqual(self.queued(), [])
 
     def test_changing_major_to_online_without_an_organizer_changes_nothing(self):
         self.add("major")
@@ -565,34 +573,45 @@ class TestEdit(EventTestCase):
         self.assertEqual(self.items(), before)
 
     def _major_with_dates(self):
+        """A major as the worker leaves it: dates and both images (as the live
+        Frosty item has them)."""
         self.add("major")
         self.table.update_item(Key={"PK": f"ORG#d{ORGANIZER}", "SK": f"EVENT#{self.ref().split('|')[1]}"},
-                               UpdateExpression="SET start_at = :s, end_at = :e",
-                               ExpressionAttributeValues={":s": START_AT, ":e": END_AT})
+                               UpdateExpression="SET start_at = :s, end_at = :e, icon_url = :i, banner_url = :b",
+                               ExpressionAttributeValues={":s": START_AT, ":e": END_AT, ":i": ICON, ":b": BANNER})
         self.queue.purge()
 
-    def test_editing_a_major_without_changing_the_link_keeps_its_dates(self):
+    def test_editing_a_major_with_dates_keeps_them_and_its_images_and_still_looks_them_up(self):
         self._major_with_dates()
         _, response = self.edit(details={**MAJOR_DETAILS, "name": "Frosty Faustings XIX Renamed"})
-        self.assertIn(f"<t:{START_UNIX}:f> to <t:{END_UNIX}:f>", response["data"]["content"])
+        self.assertEqual(response["data"]["content"], bot_messages.SAVING)
         [saved] = self.events()
+        self.assertEqual(saved["name"], "Frosty Faustings XIX Renamed")
         self.assertEqual((saved["start_at"], saved["end_at"]), (START_AT, END_AT))
-        self.assertEqual(self.queued(), [])
+        self.assertEqual((saved["icon_url"], saved["banner_url"]), (ICON, BANNER))
+        [job] = self.queued()
+        self.assertEqual(job["details"]["slug"], "frosty-faustings-xix-2027")
+        # The dates it keeps if the lookup fails, for the worker's reply.
+        self.assertEqual((job["details"]["start_at"], job["details"]["end_at"]), (START_AT, END_AT))
+        self.assertNotIn("images.start.gg", json.dumps(job["details"]))
 
-    def test_changing_a_majors_link_clears_its_dates_and_looks_them_up_again(self):
+    def test_changing_a_majors_link_clears_its_dates_and_images_and_looks_them_up_again(self):
         self._major_with_dates()
         _, response = self.edit(details={**MAJOR_DETAILS, "event_url": "https://www.start.gg/tournament/evo-2027"})
         self.assertEqual(response["data"]["content"], bot_messages.SAVING)
         [saved] = self.events()
-        self.assertNotIn("start_at", saved)
+        for absent in ("start_at", "end_at", *IMAGE_FIELDS):
+            self.assertNotIn(absent, saved)
         [job] = self.queued()
         self.assertEqual(job["details"]["slug"], "evo-2027")
+        self.assertEqual((job["details"]["start_at"], job["details"]["end_at"]), (None, None))
 
-    def test_changing_a_majors_link_off_startgg_clears_its_dates(self):
+    def test_changing_a_majors_link_off_startgg_clears_its_dates_and_images(self):
         self._major_with_dates()
         _, response = self.edit(details={**MAJOR_DETAILS, "event_url": "https://tonamel.com/competition/x"})
         self.assertIn("isn't a start.gg tournament", response["data"]["content"])
-        self.assertNotIn("start_at", self.events()[0])
+        for absent in ("start_at", "end_at", *IMAGE_FIELDS):
+            self.assertNotIn(absent, self.events()[0])
         self.assertEqual(self.queued(), [])
 
     def test_edit_details_button_opens_the_modal(self):
@@ -703,6 +722,17 @@ class TestRemoveAndList(EventTestCase):
 
     def test_list_with_no_events(self):
         self.assertEqual(self.run_command("event-list", {})["data"]["content"], bot_messages.NO_EVENTS)
+
+    def test_old_profile_items_are_skipped_by_the_list_and_both_pick_lists(self):
+        self.assertIn(OLD_PROFILE, self.table.scan()["Items"])
+        self.add()
+        content = self.run_command("event-list", {})["data"]["content"]
+        self.assertEqual(content, "Your events:\n- Melty Mondays (North America, Online): Every Monday")
+        for user_id, roles in ((ORGANIZER, None), (ADMIN, [])):
+            with self.subTest(user=user_id):
+                response = bot.process_input_autocomplete(
+                    autocomplete("event-edit", "event", "", user_id=user_id, roles=roles), self.aws)
+                self.assertEqual([c["value"] for c in response["data"]["choices"]], [self.ref()])
 
 
 class TestBadPaths(EventTestCase):

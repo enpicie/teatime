@@ -20,6 +20,9 @@ class Event(SubscriptableMixin):
     An online event has `frequency` and an organizer (the person shown on the
     page); a major or regional has no organizer and has `start_at`/`end_at`,
     UTC ISO 8601 times (2027-02-14T15:00:00Z) that only ever come from start.gg.
+    A major or regional may also have `icon_url` (the square icon) and
+    `banner_url` (the wide header), links to its start.gg tournament's images,
+    likewise only ever from start.gg; an online event has neither.
     """
     class Keys:
         PK_ORG_PREFIX = "ORG#"
@@ -39,6 +42,9 @@ class Event(SubscriptableMixin):
         DESCRIPTION = "description"
         EVENT_URL = "event_url"
         COMMUNITY_URL = "community_url"
+        # MIRROR: jobs/deferred_worker/startgg_dates.py IMAGE_FIELDS — keep in sync.
+        ICON_URL = "icon_url"
+        BANNER_URL = "banner_url"
         CREATED_AT = "created_at"
         UPDATED_AT = "updated_at"
 
@@ -55,6 +61,8 @@ class Event(SubscriptableMixin):
     description: Optional[str] = field(default=None, metadata={'db_key': Keys.DESCRIPTION})
     event_url: Optional[str] = field(default=None, metadata={'db_key': Keys.EVENT_URL})
     community_url: Optional[str] = field(default=None, metadata={'db_key': Keys.COMMUNITY_URL})
+    icon_url: Optional[str] = field(default=None, metadata={'db_key': Keys.ICON_URL})
+    banner_url: Optional[str] = field(default=None, metadata={'db_key': Keys.BANNER_URL})
     created_at: str = field(default="", metadata={'db_key': Keys.CREATED_AT})
     updated_at: str = field(default="", metadata={'db_key': Keys.UPDATED_AT})
 
@@ -83,6 +91,8 @@ class Event(SubscriptableMixin):
             description=record.get(cls.Keys.DESCRIPTION),
             event_url=record.get(cls.Keys.EVENT_URL),
             community_url=record.get(cls.Keys.COMMUNITY_URL),
+            icon_url=record.get(cls.Keys.ICON_URL),
+            banner_url=record.get(cls.Keys.BANNER_URL),
             created_at=record.get(cls.Keys.CREATED_AT, ""),
             updated_at=record.get(cls.Keys.UPDATED_AT, ""),
         )

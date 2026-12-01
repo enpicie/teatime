@@ -22,6 +22,15 @@ DETAILS = {
 }
 
 
+ICON = "https://images.start.gg/images/tournament/953720/image-2816b1594ed3a99465656ebed8add8cc.jpg"
+BANNER = "https://images.start.gg/images/tournament/953720/image-d6eb32305ed2ed4ebfdaea9f48d45cdd.jpg"
+OLD_ICON = "https://images.start.gg/images/tournament/953720/image-old-icon.jpg"
+OLD_BANNER = "https://images.start.gg/images/tournament/953720/image-old-banner.jpg"
+# start.gg's images as the live answer for Frosty gave them (2026-12-01).
+IMAGES = [{"url": ICON, "type": "profile", "width": 1800, "height": 1800},
+          {"url": BANNER, "type": "banner", "width": 1600, "height": 800}]
+
+
 def _ts(*args) -> int:
     return int(datetime(*args, tzinfo=timezone.utc).timestamp())
 
@@ -84,6 +93,7 @@ class TestStartggDates(unittest.TestCase):
         self.assertEqual(self.mock_post.call_args.args[0], "https://api.start.gg/gql/alpha")
         self.assertEqual(kwargs["json"]["variables"], {"slug": "frosty-faustings-xix-2027"})
         self.assertNotIn("timezone", kwargs["json"]["query"])
+        self.assertRegex(kwargs["json"]["query"], r"images\s*\{\s*url\s+type\s*\}")
         self.assertEqual(kwargs["headers"]["Authorization"], "Bearer startgg-test-token")
         self.assertEqual(kwargs["timeout"], 10)
 
@@ -143,6 +153,121 @@ class TestStartggDates(unittest.TestCase):
         result = self.run_job()
         self.assertEqual(result, {"content": worker_messages.EVENT_CHANGED})
         self.assertNotIn("start_at", self.saved())
+
+
+    def key(self):
+        return {"PK": f"ORG#{ORG}", "SK": f"EVENT#{EVENT_ID}"}
+
+    def set_saved(self, **values):
+        names = ", ".join(f"{k} = :{k}" for k in values)
+        self.table.update_item(Key=self.key(), UpdateExpression=f"SET {names}",
+                               ExpressionAttributeValues={f":{k}": v for k, v in values.items()})
+
+    def answer(self, images):
+        self.mock_post.return_value = _startgg_answer(
+            {"startAt": _ts(2027, 2, 14, 15), "endAt": _ts(2027, 2, 17, 5), "images": images})
+
+    def test_profile_becomes_the_icon_and_banner_the_banner_and_the_reply_leaves_them_out(self):
+        self.answer(IMAGES)
+        result = self.run_job()
+        saved = self.saved()
+        self.assertEqual((saved["icon_url"], saved["banner_url"]), (ICON, BANNER))
+        self.assertEqual(saved["start_at"], "2027-02-14T15:00:00Z")
+        self.assertNotIn("images.start.gg", result["content"])
+
+    def test_one_image_or_none_stores_only_what_there_is(self):
+        cases = {
+            "icon only": ([IMAGES[0]], ICON, None),
+            "banner only": ([IMAGES[1]], None, BANNER),
+            "empty list": ([], None, None),
+            "null": (None, None, None),
+            "not a list": ({"url": ICON, "type": "profile"}, None, None),
+            "other types only": ([{"url": ICON, "type": "avatar"}, "x", None, {"url": BANNER}], None, None),
+        }
+        for case, (images, icon, banner) in cases.items():
+            with self.subTest(case=case):
+                self.set_saved(icon_url=OLD_ICON, banner_url=OLD_BANNER)
+                self.answer(images)
+                self.run_job()
+                saved = self.saved()
+                self.assertEqual((saved.get("icon_url"), saved.get("banner_url")), (icon, banner))
+                self.assertEqual(saved["start_at"], "2027-02-14T15:00:00Z")
+
+    def test_an_image_removed_on_startgg_is_removed_from_the_event(self):
+        self.answer(IMAGES)
+        self.run_job()
+        self.answer([IMAGES[0]])
+        self.run_job()
+        saved = self.saved()
+        self.assertEqual(saved["icon_url"], ICON)
+        self.assertNotIn("banner_url", saved)
+
+    def test_the_first_image_of_a_type_is_the_one_used(self):
+        self.answer([*IMAGES, {"url": OLD_ICON, "type": "profile"}, {"url": OLD_BANNER, "type": "banner"}])
+        self.run_job()
+        saved = self.saved()
+        self.assertEqual((saved["icon_url"], saved["banner_url"]), (ICON, BANNER))
+
+    def test_a_link_that_isnt_https_on_images_start_gg_is_treated_as_missing(self):
+        path = "/images/tournament/953720/a.jpg"
+        bad = {
+            "http": "http://images.start.gg" + path,
+            "another host": "https://evil.example" + path,
+            "a subdomain": "https://cdn.images.start.gg" + path,
+            "the parent host": "https://start.gg" + path,
+            "a look-alike": "https://images.start.gg.evil.example" + path,
+            "a login": "https://user@images.start.gg" + path,
+            "a port": "https://images.start.gg:443" + path,
+            "an empty port": "https://images.start.gg:" + path,
+            "a backslash": "https://evil.example\\@images.start.gg" + path,
+            "a space": "https://images.start.gg/a b.jpg",
+            "a newline": "https://images.start.gg/a\nb.jpg",
+            "javascript:": "javascript:alert(1)",
+            "not a link": "images.start.gg" + path,
+            "too long": "https://images.start.gg/" + "a" * (2001 - len("https://images.start.gg/")),
+            "not text": 42,
+            "missing": None,
+        }
+        for case, url in bad.items():
+            with self.subTest(case=case):
+                self.set_saved(icon_url=OLD_ICON)
+                self.answer([{"url": url, "type": "profile"}, IMAGES[1]])
+                self.run_job()
+                saved = self.saved()
+                self.assertNotIn("icon_url", saved)
+                self.assertEqual(saved["banner_url"], BANNER)
+                self.assertEqual(saved["start_at"], "2027-02-14T15:00:00Z")
+
+    def test_a_link_at_the_length_cap_and_an_upper_case_host_are_kept(self):
+        at_cap = "https://images.start.gg/" + "a" * (2000 - len("https://images.start.gg/"))
+        for url in (at_cap, "https://IMAGES.Start.GG/images/a.jpg"):
+            with self.subTest(url=url[:40]):
+                self.answer([{"url": url, "type": "profile"}])
+                self.run_job()
+                self.assertEqual(self.saved()["icon_url"], url)
+
+    def test_a_failed_lookup_keeps_the_dates_and_images_the_event_had(self):
+        kept = {"start_at": "2027-02-14T15:00:00Z", "end_at": "2027-02-17T05:00:00Z",
+                "icon_url": OLD_ICON, "banner_url": OLD_BANNER}
+        self.set_saved(**kept)
+        before = self.saved()
+        self.mock_post.side_effect = requests.ConnectionError("down")
+        result = self.run_job({**DETAILS, "start_at": kept["start_at"], "end_at": kept["end_at"]})
+        self.assertEqual(self.saved(), before)
+        self.assertEqual(result["content"],
+                         "Saved: Frosty Faustings XIX (North America, Major)"
+                         f" · <t:{_ts(2027, 2, 14, 15)}:f> to <t:{_ts(2027, 2, 17, 5)}:f>\n"
+                         + worker_messages.DATES_KEPT.format(reason=worker_messages.STARTGG_UNAVAILABLE)
+                         + "\nIt's on the events page: https://<site>/events/")
+        self.assertNotIn("No dates", result["content"])
+        self.assertEqual(result["components"], DETAILS["components"])
+
+    def test_link_changed_meanwhile_writes_no_images(self):
+        self.answer(IMAGES)
+        self.set_saved(event_url="https://www.start.gg/tournament/evo-2027")
+        self.assertEqual(self.run_job(), {"content": worker_messages.EVENT_CHANGED})
+        self.assertNotIn("icon_url", self.saved())
+        self.assertNotIn("banner_url", self.saved())
 
 
 if __name__ == "__main__":

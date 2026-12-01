@@ -1,10 +1,14 @@
-"""Reads a tournament's dates from start.gg's GraphQL API.
+"""Reads a tournament's dates and images from start.gg's GraphQL API.
 
 The token comes from Secrets Manager by name (STARTGG_SECRET_NAME), as Adomi
 reads it (adomi-san-bot src/commands/event/startgg/startgg_api.py).
 """
 import logging
+import re
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Optional
+from urllib.parse import urlsplit
 
 import boto3
 import requests
@@ -17,14 +21,39 @@ logger = logging.getLogger()
 
 STARTGG_API_URL = "https://api.start.gg/gql/alpha"
 
-TOURNAMENT_DATES_QUERY = """
-    query TournamentDates($slug: String) {
+# Tournament.images(type: String): [Image], Image { url: String, type: String }
+# (https://developer.start.gg/reference/tournament.doc.html, image.doc.html).
+TOURNAMENT_QUERY = """
+    query TournamentDatesAndImages($slug: String) {
         tournament(slug: $slug) {
             startAt
             endAt
+            images {
+                url
+                type
+            }
         }
     }
 """
+
+# start.gg's image type for each of our image fields: the square icon and the wide banner.
+ICON_IMAGE_TYPE = "profile"
+BANNER_IMAGE_TYPE = "banner"
+# The only host an image link may be on, exactly (not its subdomains), https only.
+IMAGE_HOST = "images.start.gg"
+MAX_IMAGE_URL_LENGTH = 2000
+# Printable ASCII with no space or backslash: nothing a reader could parse two ways.
+_IMAGE_URL_CHARS = re.compile(r"[!-\[\]-~]+")
+
+
+@dataclass
+class Tournament:
+    """What the lookup gives an event. Times are UTC ISO 8601; an image the
+    tournament lacks, or whose link isn't allowed, is None."""
+    start_at: str
+    end_at: str
+    icon_url: Optional[str] = None
+    banner_url: Optional[str] = None
 
 
 class StartggLookupError(Exception):
@@ -66,16 +95,40 @@ def _to_utc(unix_ts: object) -> str | None:
         return None
 
 
-def get_tournament_dates(slug: str) -> tuple[str, str]:
-    """(start_at, end_at) as UTC ISO 8601, straight from start.gg's startAt and
-    endAt. With no usable endAt, or one before the start, end_at is start_at.
+def _image_url(value: object) -> str | None:
+    """The link when it is https on IMAGE_HOST exactly, at most
+    MAX_IMAGE_URL_LENGTH characters, with no login or port; otherwise None."""
+    if not isinstance(value, str) or len(value) > MAX_IMAGE_URL_LENGTH or not _IMAGE_URL_CHARS.fullmatch(value):
+        return None
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return None
+    # The whole netloc, so a login (user@) or a port (:443) fails too.
+    return value if parts.scheme == "https" and parts.netloc.lower() == IMAGE_HOST else None
+
+
+def _image_urls(images: object) -> dict[str, str | None]:
+    """{image type: link} for the first image of each type; a link that isn't
+    allowed counts as missing. Anything that isn't a list of images is none."""
+    first = {}
+    for image in images if isinstance(images, list) else []:
+        if isinstance(image, dict) and isinstance(image.get("type"), str):
+            first.setdefault(image["type"], image.get("url"))
+    return {image_type: _image_url(url) for image_type, url in first.items()}
+
+
+def get_tournament(slug: str) -> Tournament:
+    """The tournament's dates and images. start_at and end_at come straight
+    from start.gg's startAt and endAt; with no usable endAt, or one before the
+    start, end_at is start_at. Images never fail the lookup.
     Raises StartggLookupError with the reason."""
     headers = {"Authorization": f"Bearer {_get_startgg_api_token()}"}
-    logger.info(f"[startgg] POST tournament dates slug={slug!r}")
+    logger.info(f"[startgg] POST tournament slug={slug!r}")
     try:
         response = requests.post(
             STARTGG_API_URL,
-            json={"query": TOURNAMENT_DATES_QUERY, "variables": {"slug": slug}},
+            json={"query": TOURNAMENT_QUERY, "variables": {"slug": slug}},
             headers=headers,
             timeout=10,
         )
@@ -94,5 +147,11 @@ def get_tournament_dates(slug: str) -> tuple[str, str]:
     if start_at is None:
         raise StartggLookupError(worker_messages.STARTGG_NO_DATES)
     end_at = _to_utc(tournament.get("endAt"))
-    # Same format throughout, so the strings compare as the times do.
-    return start_at, max(start_at, end_at or start_at)
+    images = _image_urls(tournament.get("images"))
+    return Tournament(
+        start_at=start_at,
+        # Same format throughout, so the strings compare as the times do.
+        end_at=max(start_at, end_at or start_at),
+        icon_url=images.get(ICON_IMAGE_TYPE),
+        banner_url=images.get(BANNER_IMAGE_TYPE),
+    )
