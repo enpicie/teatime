@@ -68,7 +68,7 @@ Everything Noah configures, in order. Most of it is by hand, once.
    `https://<api-id>.execute-api.us-east-2.amazonaws.com/prod/teatime`. Discord
    pings it when you save, and the bot answers the ping.
 6. **The invite.** Invite the bot to the organizer server (OAuth2 → URL
-   Generator → scopes `bot` + `applications.commands`) and try `/ping`.
+   Generator → scopes `bot` + `applications.commands`) and try `/event-list`.
 7. **Registering commands.** Every release registers every command
    automatically, after the deploy. To register by hand instead, run **Register
    Discord Bot Slash Commands** from the Actions tab
@@ -84,7 +84,7 @@ client. [scripts/register_commands.py](./scripts/register_commands.py) reads
 | When | How | What gets registered |
 |---|---|---|
 | Every release (tag push) | Automatic: the Release Pipeline's `register-commands` job runs after deploy | All commands |
-| Any time | Run **Register Discord Bot Slash Commands** from the Actions tab | One command (`ping`), a prefix (`event` → every `event-*` command), or `all` |
+| Any time | Run **Register Discord Bot Slash Commands** from the Actions tab | One command (`event-list`), a prefix (`event` → every `event-*` command), or `all` |
 
 The script waits 10s between commands to stay under Discord's rate limit.
 
@@ -148,7 +148,6 @@ Error handling:
 
 | Command | Does |
 |---|---|
-| `/ping` | The minimum: endpoint, signature check, dispatch |
 | `/event-add type region [host]` | Opens the form for that type; Submit saves |
 | `/event-edit event [type] [region] [host]` | Opens the event's form pre-filled; a new type, region or host is saved on Submit |
 | `/event-remove event` | Asks first, with Remove and Cancel buttons |
@@ -199,7 +198,6 @@ There's one DynamoDB table (`teatime-data-prod`) with on-demand billing:
 
 | PK | SK | Holds |
 |---|---|---|
-| `ORG#<organizer_id>` | `PROFILE` | who the organizer is (created on their first event) |
 | `ORG#<organizer_id>` | `EVENT#<event_id>` | one of that organizer's events |
 
 An event has `event_id`, `organizer_id`, `type`, `region`, `name`,

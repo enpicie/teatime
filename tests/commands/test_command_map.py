@@ -70,10 +70,10 @@ class TestCommandMap(unittest.TestCase):
                 self.assertTrue(callable(handler))
                 self.assertNotIn(constants.CUSTOM_ID_SEPARATOR, prefix)
 
-    def test_the_event_commands_are_registered_and_note_is_gone(self):
+    def test_the_event_commands_are_the_only_commands(self):
         self.assertEqual(
             set(command_map.command_map),
-            {"ping", "event-add", "event-edit", "event-remove", "event-list"},
+            {"event-add", "event-edit", "event-remove", "event-list"},
         )
 
 

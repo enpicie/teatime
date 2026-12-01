@@ -1,8 +1,7 @@
 """DynamoDB access for the bot's single table.
 
-Key scheme (meltysite docs/events-design.md, section 3):
-- PK = "ORG#<organizer_id>", SK = "PROFILE"            who the organizer is
-- PK = "ORG#<organizer_id>", SK = "EVENT#<event_id>"   one of their events
+Key scheme (meltysite docs/events-design.md, section 3): every item is an event,
+- PK = "ORG#<organizer_id>", SK = "EVENT#<event_id>"
 
 Ownership comes from the key: every write names one organizer and touches only
 records under that organizer's PK.
@@ -18,14 +17,9 @@ from commands.models.response_message import ResponseMessage
 from database.models.event import Event
 
 PK_ORG_PREFIX = "ORG#"
-SK_PROFILE = "PROFILE"
 PK_ATTR = "PK"
 SK_ATTR = "SK"
 DISCORD_ORGANIZER_PREFIX = "d"
-
-PROFILE_NAME = "name"
-PROFILE_ORGANIZER_ID = "organizer_id"
-PROFILE_DISCORD_USER_ID = "discord_user_id"
 
 
 def build_discord_organizer_id(discord_user_id: str) -> str:
@@ -82,25 +76,6 @@ def get_all_events(table: Table) -> List[Event]:
         kwargs["ExclusiveStartKey"] = response["LastEvaluatedKey"]
     print(f"[db] -> {len(items)} event(s)")
     return [Event.from_dynamodb(item) for item in items]
-
-def put_profile_if_missing(organizer_id: str, name: str, discord_user_id: str, table: Table) -> None:
-    """Create the organizer's PROFILE record on their first event; leave an existing one alone."""
-    print(f"[db] PUT PROFILE IF MISSING org={organizer_id}")
-    try:
-        table.put_item(
-            Item={
-                PK_ATTR: build_org_pk(organizer_id),
-                SK_ATTR: SK_PROFILE,
-                PROFILE_ORGANIZER_ID: organizer_id,
-                PROFILE_NAME: name,
-                PROFILE_DISCORD_USER_ID: discord_user_id,
-            },
-            ConditionExpression="attribute_not_exists(PK)",
-        )
-    except ClientError as e:
-        if not _is_conditional_check_failure(e):
-            raise
-        print(f"[db] -> PROFILE exists org={organizer_id}")
 
 def put_new_event(event: Event, table: Table) -> None:
     """Create an EVENT record. Never overwrites: a clashing id raises."""

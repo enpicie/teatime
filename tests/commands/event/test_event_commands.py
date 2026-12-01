@@ -197,13 +197,11 @@ class TestAddOnline(EventTestCase):
         response = bot.process_bot_command(body, self.aws)
         self.assertIn("Pick the host", response["data"]["content"])
 
-    def test_first_add_creates_the_organizer_profile_once(self):
+    def test_adding_writes_only_event_records(self):
         self.add()
         self.add()
-        profiles = [i for i in self.table.scan()["Items"] if i["SK"] == "PROFILE"]
-        self.assertEqual(len(profiles), 1)
-        self.assertEqual((profiles[0]["PK"], profiles[0]["organizer_id"], profiles[0]["discord_user_id"]),
-                         (f"ORG#d{ORGANIZER}", f"d{ORGANIZER}", ORGANIZER))
+        keys = [(i["PK"], i["SK"][:len("EVENT#")]) for i in self.table.scan()["Items"]]
+        self.assertEqual(keys, [(f"ORG#d{ORGANIZER}", "EVENT#")] * 2)
 
     def test_bad_choices_get_a_private_reply_and_no_modal(self):
         for options, expected in (({"type": "weekly", "region": "emea"}, "type"),

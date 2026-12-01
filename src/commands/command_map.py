@@ -4,11 +4,9 @@ from commands.models.command_mapping import CommandMapping, CustomIdMapping
 # CommandMapping in mapping.py; merge it in here. bot.py dispatches from this
 # dict and scripts/register_commands.py registers every entry with Discord.
 # One group per line, trailing commas, so adding or deleting a group is one line.
-from commands.general.mapping import general_commands_mapping
 from commands.event.mapping import event_commands_mapping, event_modal_mapping, event_button_mapping
 
 command_map: CommandMapping = {
-    **general_commands_mapping,
     **event_commands_mapping,
 }
 

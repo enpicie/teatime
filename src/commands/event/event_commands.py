@@ -173,7 +173,6 @@ def submit_new(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessag
         **fields,
     )
     table = aws_services.dynamodb_table
-    db_helper.put_profile_if_missing(organizer_id, event.get_username(), event.get_user_id(), table)
     db_helper.put_new_event(new_event, table)
     print(f"[event] Added org={organizer_id} event={new_event.event_id}")
     needs_dates = event_type in DATED_TYPES and event_helper.startgg_slug(new_event.event_url) is not None

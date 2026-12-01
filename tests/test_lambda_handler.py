@@ -40,7 +40,7 @@ class TestLambdaHandlerRouting(unittest.TestCase):
         self.assertEqual(response, constants.PING_PONG_RESPONSE)
 
     def test_application_command_routes_to_process_bot_command(self):
-        body = {"type": 2, "data": {"name": "ping"}}
+        body = {"type": 2, "data": {"name": "event-list"}}
         command_response = {"type": 4, "data": {"content": "command handled"}}
         with patch.object(lambda_handler.bot, "process_bot_command", return_value=command_response) as mock_process:
             response = lambda_handler.lambda_handler(_make_event(body), Mock())
