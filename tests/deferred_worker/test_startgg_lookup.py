@@ -14,10 +14,12 @@ import worker_startgg_api
 
 ORG, EVENT_ID = "d100000000000000001", "k7q2mz"
 URL = "https://www.start.gg/tournament/frosty-faustings-xix-2027"
+# A save note the bot passes on; the reply ends with it.
+TAIL = "I left out the community link: it has spaces in it."
 DETAILS = {
-    "owner_id": ORG, "event_id": EVENT_ID, "event_type": "major", "event_url": URL, "slug": "frosty-faustings-xix-2027",
-    "head": "Saved: Frosty Faustings XIX (North America, Major)",
-    "tail": "It's on the events page: https://<site>/events/",
+    "owner_id": ORG, "event_id": EVENT_ID, "kind": "standalone", "event_type": "major", "event_url": URL, "slug": "frosty-faustings-xix-2027",
+    "head": "Saved: Frosty Faustings XIX (North America, Major, AACC)",
+    "tail": TAIL,
     "components": [{"type": 1, "components": [{"type": 2, "custom_id": f"event-details|{ORG}|{EVENT_ID}"}]}],
 }
 
@@ -60,7 +62,8 @@ class _WorkerCase(unittest.TestCase):
             BillingMode="PAY_PER_REQUEST",
         )
         self.table.put_item(Item={"PK": f"ORG#{ORG}", "SK": f"EVENT#{EVENT_ID}", "event_id": EVENT_ID,
-                                  "owner_id": ORG, "type": "major", "name": "Frosty Faustings XIX", "event_url": URL})
+                                  "owner_id": ORG, "kind": "standalone", "type": "major",
+                                  "name": "Frosty Faustings XIX", "event_url": URL})
         boto3.client("secretsmanager", region_name="us-east-1").create_secret(
             Name="test-startgg-secret", SecretString="startgg-test-token")
         # The token and client are cached per Lambda container; start each test cold.
@@ -103,9 +106,9 @@ class TestStartggDates(_WorkerCase):
         saved = self.saved()
         self.assertEqual((saved["start_at"], saved["end_at"]), ("2027-02-14T15:00:00Z", "2027-02-17T05:00:00Z"))
         self.assertEqual(result["content"],
-                         "Saved: Frosty Faustings XIX (North America, Major)"
+                         "Saved: Frosty Faustings XIX (North America, Major, AACC)"
                          f" · <t:{_ts(2027, 2, 14, 15)}:f> to <t:{_ts(2027, 2, 17, 5)}:f>\n"
-                         "It's on the events page: https://<site>/events/")
+                         + TAIL)
         self.assertEqual(result["components"], DETAILS["components"])
 
         kwargs = self.mock_post.call_args.kwargs
@@ -126,7 +129,7 @@ class TestStartggDates(_WorkerCase):
                 result = self.run_job()
                 saved = self.saved()
                 self.assertEqual((saved["start_at"], saved["end_at"]), ("2027-02-14T15:00:00Z", "2027-02-14T15:00:00Z"))
-                self.assertIn(f"(North America, Major) · <t:{_ts(2027, 2, 14, 15)}:f>\n", result["content"])
+                self.assertIn(f"(North America, Major, AACC) · <t:{_ts(2027, 2, 14, 15)}:f>\n", result["content"])
 
     def test_failed_lookups_save_nothing_and_say_why(self):
         cases = {
@@ -264,10 +267,10 @@ class TestStartggDates(_WorkerCase):
         result = self.run_job({**DETAILS, "start_at": kept["start_at"], "end_at": kept["end_at"]})
         self.assertEqual(self.saved(), before)
         self.assertEqual(result["content"],
-                         "Saved: Frosty Faustings XIX (North America, Major)"
+                         "Saved: Frosty Faustings XIX (North America, Major, AACC)"
                          f" · <t:{_ts(2027, 2, 14, 15)}:f> to <t:{_ts(2027, 2, 17, 5)}:f>\n"
                          + worker_messages.DATES_KEPT.format(reason=worker_messages.STARTGG_UNAVAILABLE)
-                         + "\nIt's on the events page: https://<site>/events/")
+                         + f"\n{TAIL}")
         self.assertNotIn("No dates", result["content"])
         self.assertEqual(result["components"], DETAILS["components"])
 
@@ -302,7 +305,7 @@ class TestShortLinks(_WorkerCase):
         self.assertEqual(saved["event_url"], "https://www.start.gg/tournament/house-party-eight-crazy-fights")
         self.assertEqual(saved["start_at"], "2027-02-14T15:00:00Z")
         self.assertEqual((saved["icon_url"], saved["banner_url"]), (ICON, BANNER))
-        self.assertIn(f"(North America, Major) · <t:{_ts(2027, 2, 14, 15)}:f>", result["content"])
+        self.assertIn(f"(North America, Major, AACC) · <t:{_ts(2027, 2, 14, 15)}:f>", result["content"])
 
         self.assertEqual(self.mock_get.call_args.args[0], "https://www.start.gg/house-party")
         self.assertIs(self.mock_get.call_args.kwargs["allow_redirects"], False)
@@ -372,16 +375,16 @@ class TestShortLinks(_WorkerCase):
 
 
 class TestOnlineEvents(_WorkerCase):
-    """An online event takes the same lookup and keeps only the images: no
-    dates, and its link stays as saved."""
+    """A series takes the same lookup and keeps only the images: no dates,
+    and its link stays as saved."""
     SHORT_URL = "https://www.start.gg/midweekmelty"
-    HEAD = "Saved: Midweek Melting (North America, Online)\nOrganized by enpicie · Biweekly"
-    ONLINE_DETAILS = {**DETAILS, "event_type": "online", "event_url": SHORT_URL, "slug": None,
+    HEAD = "Saved: Midweek Melting (North America, Online series, AACC)\nOrganized by enpicie · Biweekly"
+    ONLINE_DETAILS = {**DETAILS, "kind": "series", "event_type": "online", "event_url": SHORT_URL, "slug": None,
                       "short_name": "midweekmelty", "head": HEAD}
 
     def setUp(self):
         super().setUp()
-        self.set_saved(type="online", event_url=self.SHORT_URL)
+        self.set_saved(kind="series", type="online", event_url=self.SHORT_URL)
         self.mock_get.return_value = Mock(status_code=307,
                                           headers={"Location": "/tournament/midweek-melting-50/details"})
 
@@ -432,6 +435,49 @@ class TestOnlineEvents(_WorkerCase):
         saved = self.saved()
         for absent in ("start_at", "icon_url"):
             self.assertNotIn(absent, saved)
+
+
+class TestKindGuard(_WorkerCase):
+    """The worker writes only to an event still of the kind and type the save
+    named, and a job from before kinds existed writes nothing."""
+    def test_a_job_without_a_kind_writes_nothing_and_asks_nothing_of_start_gg(self):
+        self.answer(IMAGES)
+        details = {k: v for k, v in DETAILS.items() if k != "kind"}
+        self.assertEqual(self.run_job(details), {"content": worker_messages.EVENT_CHANGED})
+        self.mock_post.assert_not_called()
+        self.assertNotIn("start_at", self.saved())
+
+    def test_an_event_whose_kind_changed_meanwhile_is_left_alone(self):
+        self.answer(IMAGES)
+        self.set_saved(kind="series")
+        self.assertEqual(self.run_job(), {"content": worker_messages.EVENT_CHANGED})
+        self.assertNotIn("start_at", self.saved())
+
+    def test_an_event_without_a_kind_is_left_alone(self):
+        # A record not migrated yet, or edited by hand.
+        self.answer(IMAGES)
+        self.table.update_item(Key=self.key(), UpdateExpression="REMOVE #kind", ExpressionAttributeNames={"#kind": "kind"})
+        self.assertEqual(self.run_job(), {"content": worker_messages.EVENT_CHANGED})
+
+    def test_an_online_event_gets_dates_like_any_standalone_event(self):
+        self.set_saved(type="online")
+        self.answer(IMAGES)
+        self.run_job({**DETAILS, "event_type": "online"})
+        self.assertEqual(self.saved()["start_at"], "2027-02-14T15:00:00Z")
+
+    def test_typed_dates_replaced_by_start_gg_are_named_in_the_reply(self):
+        self.answer(IMAGES)
+        result = self.run_job({**DETAILS, "start_at": "2027-02-01T00:00:00Z", "end_at": "2027-02-01T00:00:00Z"})
+        self.assertEqual(self.saved()["start_at"], "2027-02-14T15:00:00Z")
+        self.assertIn(f"\n{worker_messages.DATES_FROM_STARTGG}\n{TAIL}", result["content"])
+        self.assertNotIn(worker_messages.DATES_FROM_STARTGG, self.run_job()["content"])
+
+    def test_a_reply_with_no_notes_has_no_empty_line(self):
+        self.answer(IMAGES)
+        result = self.run_job({**DETAILS, "tail": ""})
+        self.assertFalse(result["content"].endswith("\n"))
+        self.mock_post.return_value = _startgg_answer(None)
+        self.assertFalse(self.run_job({**DETAILS, "tail": ""})["content"].endswith("\n"))
 
 
 if __name__ == "__main__":

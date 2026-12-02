@@ -85,8 +85,28 @@ class TestCommandMap(unittest.TestCase):
                 self.assertNotIn("host", options)
                 organizer = options["organizer"]
                 self.assertEqual((organizer["type"], organizer["required"]), (AppCommandOptionType.user.value, False))
-                self.assertIn("required for online events", organizer["description"])
-                self.assertIn("not used for majors and regionals", organizer["description"])
+                self.assertIn("required for online series", organizer["description"])
+                self.assertIn("optional for online events", organizer["description"])
+
+    def test_add_requires_name_type_game_and_region_and_edit_requires_only_the_event(self):
+        required = {name: [p.name for p in command_map.command_map[name]["params"] if p.required]
+                    for name in ("event-add", "event-edit")}
+        self.assertEqual(required, {"event-add": ["name", "type", "game", "region"], "event-edit": ["event"]})
+        for name in ("event-add", "event-edit"):
+            options = [p.name for p in command_map.command_map[name]["params"]]
+            with self.subTest(command=name):
+                self.assertTrue({"name", "type", "game", "region", "organizer", "timezone"} <= set(options))
+
+    def test_the_choices_are_the_designs(self):
+        options = {p.name: p.to_dict() for p in command_map.command_map["event-add"]["params"]}
+        choices = {name: [(c["name"], c["value"]) for c in options[name]["choices"]] for name in ("type", "game")}
+        self.assertEqual(choices["type"], [("Online series", "online-series"), ("Online event", "online"),
+                                           ("Major", "major"), ("Regional", "regional")])
+        self.assertEqual(choices["game"], [("Actress Again Current Code", "aacc"), ("Type Lumina", "lumina"),
+                                           ("Both", "both")])
+        self.assertEqual(len(options["timezone"]["choices"]), 21)
+        for choice in options["timezone"]["choices"]:
+            self.assertLessEqual(len(choice["value"]), _DISCORD_DESCRIPTION_MAX)
 
     def test_help_takes_no_options(self):
         self.assertEqual(command_map.command_map["help"]["params"], [])

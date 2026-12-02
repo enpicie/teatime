@@ -16,7 +16,7 @@ _CHOICE_NAME_MAX = 100
 
 def autocomplete_event(event: DiscordEvent, aws_services: AWSServices) -> AutocompleteResponse:
     """The events the caller may change (every event for an admin), matching
-    what was typed. Label: name, region and kind; value: "<owner_id>|<event_id>".
+    what was typed. Label: name, region, type and games; value: "<owner_id>|<event_id>".
     A caller who fails the role check gets no choices."""
     config = permissions_helper.verify_organizer_or_fail(event)
     if isinstance(config, ResponseMessage):
@@ -32,8 +32,7 @@ def autocomplete_event(event: DiscordEvent, aws_services: AWSServices) -> Autoco
     matches = sorted((e for e in events if typed in e.name.lower()), key=lambda e: e.name.lower())
     choices = []
     for e in matches[:_MAX_CHOICES]:
-        kind = event_helper.TYPES.get(e.event_type, e.event_type)
-        label = f"{e.name} ({event_helper.REGIONS.get(e.region, e.region)}, {kind})"
+        label = event_helper.describe_event(e)
         ref = event_helper.build_event_ref(e.owner_id, e.event_id)
         choices.append(ParamChoice(name=label[:_CHOICE_NAME_MAX], value=ref))
     return AutocompleteResponse(choices)

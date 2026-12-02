@@ -1,7 +1,7 @@
 # Central place to configure all the bot's static messages — where its
 # "personality" shows. Keep user-facing copy here, not inline in commands.
 # MIRROR: jobs/deferred_worker/worker_messages.py — keep in sync (GENERAL_ERROR)
-# Wording is Noah's to approve on sight (events design, section 8).
+# Wording is Noah's to approve on sight (docs/events-design.md, section 3.7).
 
 #############################
 # Error Messages           #
@@ -14,6 +14,8 @@ REQUIRE_ORGANIZER_ROLE = (
 )
 UNKNOWN_OPTION = "I don't know that option, so I changed nothing."
 STALE_INTERACTION = "That button or form has expired, so I changed nothing. Run the command again."
+PICK_FROM_LIST = "Pick a {option} from the list, so I changed nothing."
+PICK_ORGANIZER = "Pick the organizer from the list of server members."
 
 #############################
 # Event Messages           #
@@ -26,22 +28,38 @@ NO_EVENTS = "You have no events yet. Add one with `/event-add`."
 SAVING = "Saving… checking start.gg."
 LOOKUP_FAILED = "I couldn't start the start.gg lookup. Use Edit details and save again to retry."
 REMOVE_CANCELLED = "Kept it. Nothing was removed."
+NAME_BLANK = "The event name can't be blank, so I changed nothing."
+NAME_TOO_LONG_FOR_FORM = (
+    "That name is too long for Discord's form once its special characters are counted, "
+    "so I changed nothing. Shorten it."
+)
 ORGANIZER_REQUIRED = (
-    "Online events need an organizer, so I changed nothing. "
-    "Run the command again with the `organizer` option set to whoever runs the event."
+    "Online series need an organizer, so I changed nothing. "
+    "Run the command again with the `organizer` option set to whoever runs the series."
 )
 ORGANIZER_NOT_LISTED = "I left out the organizer: majors and regionals don't list one."
+NEEDS_OPTION = "This event has no {field} I know, so I changed nothing. Run `/event-edit` with the `{option}` option."
+TIMEZONE_UNUSED = "I didn't use the time zone: online series have no dates."
+
+# Typed dates (docs/events-design.md, section 2.5).
+NO_DATES = "No dates: give a start.gg tournament link or a start time. It won't be listed until it has dates."
+BAD_START = "I couldn't read the start time `{value}`, so it has no dates; use YYYY-MM-DD HH:MM."
+BAD_END = "I couldn't read the end time `{value}`, so it ends when it starts; use YYYY-MM-DD HH:MM."
+END_WITHOUT_START = "I ignored the end time: there's no start time."
+END_BEFORE_START = "I left out the end time: it's before the start, so it ends when it starts."
+START_PASSED = "That start time has passed, so pages that hide past events won't show it."
 
 #############################
 # Help                     #
 #############################
-# Noah approved this text on 2026-12-01; change it only with his OK.
+# Wording for Noah to approve on sight before release (docs/events-design.md, section 3.2).
 HELP = (
-    "**Teatime** puts your events on the meltysite events page.\n"
+    "**Teatime** keeps Melty Blood events (Actress Again Current Code and Type Lumina) for event pages.\n"
     "\n"
-    "`/event-add type region [organizer]` — Add an event. A form opens for the name and details. "
-    "Online events require an organizer.\n"
-    "`/event-edit event [type] [region] [organizer]` — Change one of your events. Its form opens, filled in.\n"
+    "`/event-add name type game region [organizer] [timezone]` — Add an event. A form opens for the details. "
+    "Online series need an organizer.\n"
+    "`/event-edit event [name] [type] [game] [region] [organizer] [timezone]` — Change one of your events. "
+    "Its form opens, filled in.\n"
     "`/event-remove event` — Remove one of your events.\n"
     "`/event-list` — List your events.\n"
     "\n"

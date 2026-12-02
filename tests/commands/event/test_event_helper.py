@@ -1,28 +1,76 @@
 import unittest
+from datetime import datetime, timezone
 
 import commands.event.event_helper as event_helper
-from commands.event.event_helper import EventInputError
-from database.models.event import MAJOR, ONLINE, REGIONAL, Event
+import database.models.event as event_model
+import utils.bot_messages as bot_messages
+from commands.event.event_helper import EventInputError, Pending
+from database.models.event import Event
+
+NOW = datetime(2026, 12, 1, tzinfo=timezone.utc)
 
 
-def _event(event_type=ONLINE, **kwargs) -> Event:
-    fields = dict(event_id="k7q2mz", owner_id="d1", event_type=event_type, region="north-america",
-                  name="Melty Mondays")
+def _event(choice="online-series", **kwargs) -> Event:
+    event_type = event_helper.EVENT_TYPES[choice]
+    fields = dict(event_id="k7q2mz", owner_id="d100000000000000001", kind=event_type.kind,
+                  event_type=event_type.event_type, games=["aacc"], region="north-america", name="Melty Mondays")
     fields.update(kwargs)
     return Event(**fields)
 
 
+def _pending(choice="online-series", organizer=("123456789012345678", "Melty NA"), **kwargs) -> Pending:
+    fields = dict(type_choice=choice, region="north-america", game="aacc", timezone=None,
+                  name="Melty Mondays", organizer=organizer)
+    fields.update(kwargs)
+    return Pending(**fields)
+
+
+def _submitted(modal: dict, typed: dict) -> dict:
+    """The values a submit carries back, keyed by each field's custom_id; `typed` by field key."""
+    ids = {c["component"]["custom_id"].split("|", 1)[0]: c["component"]["custom_id"] for c in modal["data"]["components"]}
+    return {ids[key]: typed.get(key, "") for key in ids}
+
+
 class TestChoices(unittest.TestCase):
-    def test_regions_are_the_sites_five_tabs_in_order(self):
+    def test_regions_are_the_five_in_order(self):
         self.assertEqual(list(event_helper.REGIONS), ["north-america", "latam-north", "south-america", "emea", "asia"])
         with self.assertRaises(EventInputError):
             event_helper.check_region("europe")
 
-    def test_types(self):
-        self.assertEqual(list(event_helper.TYPES), [ONLINE, MAJOR, REGIONAL])
+    def test_types_are_the_four_kind_and_type_pairs(self):
+        pairs = {k: (t.kind, t.event_type, t.label) for k, t in event_helper.EVENT_TYPES.items()}
+        self.assertEqual(pairs, {
+            "online-series": ("series", "online", "Online series"),
+            "online": ("standalone", "online", "Online event"),
+            "major": ("standalone", "major", "Major"),
+            "regional": ("standalone", "regional", "Regional"),
+        })
         for bad in ("series", "", None):
             with self.subTest(value=bad), self.assertRaises(EventInputError):
                 event_helper.check_type(bad)
+
+    def test_a_stored_pair_names_its_choice_and_an_invalid_one_none(self):
+        self.assertEqual(event_helper.type_choice_of(_event("major")), "major")
+        for kind, event_type in (("series", "major"), (None, "online"), ("standalone", None), ("weekly", "online")):
+            with self.subTest(kind=kind, event_type=event_type):
+                self.assertIsNone(event_helper.type_choice_of(_event(kind=kind, event_type=event_type)))
+
+    def test_games_are_stored_as_lists_in_one_order(self):
+        stored = {k: list(g.games) for k, g in event_helper.GAME_CHOICES.items()}
+        self.assertEqual(stored, {"aacc": ["aacc"], "lumina": ["lumina"], "both": ["aacc", "lumina"]})
+        self.assertEqual(event_helper.game_choice_of(["lumina", "aacc"]), "both")
+        for bad in (None, [], ["twilumina"], ["aacc", "x"], "aacc"):
+            with self.subTest(games=bad):
+                self.assertIsNone(event_helper.game_choice_of(bad))
+        with self.assertRaises(EventInputError):
+            event_helper.check_game("twilumina")
+
+    def test_time_zones_fit_one_option_and_every_region_has_one(self):
+        self.assertLessEqual(len(event_helper.TIMEZONES), 25)
+        self.assertEqual(set(event_helper.REGION_ZONES), set(event_helper.REGIONS))
+        self.assertTrue(set(event_helper.REGION_ZONES.values()) <= set(event_helper.TIMEZONES))
+        with self.assertRaises(EventInputError):
+            event_helper.check_timezone("Mars/Olympus")
 
     def test_discord_ids(self):
         self.assertEqual(event_helper.check_discord_id("123456789012345678"), "123456789012345678")
@@ -30,12 +78,30 @@ class TestChoices(unittest.TestCase):
             with self.subTest(value=bad), self.assertRaises(EventInputError):
                 event_helper.check_discord_id(bad)
 
+    def test_event_refs_name_only_owner_ids_the_bot_writes(self):
+        self.assertEqual(event_helper.parse_event_ref("d100000000000000001", "k7q2mz"), ("d100000000000000001", "k7q2mz"))
+        for owner in ("d1", "d" + "1" * 21, "x100000000000000001", "100000000000000001", "d" + "1" * 39):
+            with self.subTest(owner=owner):
+                self.assertIsNone(event_helper.parse_event_ref(owner, "k7q2mz"))
+
+
+class TestNames(unittest.TestCase):
+    def test_a_name_is_plain_text_and_never_blank(self):
+        self.assertEqual(event_helper.check_name("  Melty​  \x07Mondays\n"), "Melty Mondays")
+        for blank in ("", "   ", "\x07", None):
+            with self.subTest(name=blank), self.assertRaises(EventInputError) as caught:
+                event_helper.check_name(blank)
+            self.assertEqual(str(caught.exception), bot_messages.NAME_BLANK)
+        with self.assertRaises(EventInputError):
+            event_helper.check_name("x" * 81)
+        self.assertEqual(event_helper.check_name("x" * 80), "x" * 80)
+
 
 class TestLinks(unittest.TestCase):
     def test_allowed_links(self):
         for url in ("https://www.start.gg/tournament/x", "https://start.gg", "https://challonge.com/abc",
                     "https://tonamel.com/competition/x", "https://discord.gg/abc", "https://discord.com/invite/abc",
-                    "HTTPS://START.GG/x"):
+                    "https://discordapp.com/invite/abc", "HTTPS://START.GG/x"):
             with self.subTest(url=url):
                 self.assertEqual(event_helper.check_link(url), (url, None))
 
@@ -51,13 +117,7 @@ class TestLinks(unittest.TestCase):
 
     def test_backslash_links_are_refused(self):
         # A browser opens this as evil.com, though it reads as a start.gg subdomain.
-        link, reason = event_helper.check_link("https://evil.com\\.start.gg/x")
-        self.assertIsNone(link)
-        self.assertEqual(reason, "it has a backslash in it")
-
-    def test_discordapp_invite_links_are_allowed(self):
-        url = "https://discordapp.com/invite/abc"
-        self.assertEqual(event_helper.check_link(url), (url, None))
+        self.assertEqual(event_helper.check_link("https://evil.com\\.start.gg/x"), (None, "it has a backslash in it"))
 
     def test_empty_link_is_no_link(self):
         self.assertEqual(event_helper.check_link(""), (None, None))
@@ -71,6 +131,7 @@ class TestLinks(unittest.TestCase):
                     "https://www.start.gg/tournament/frosty-faustings-xix-2027/"):
             with self.subTest(url=url):
                 self.assertEqual(event_helper.normalize_event_url(url), expected)
+                self.assertTrue(event_helper.has_startgg_link(expected))
 
     def test_other_links_are_not_startgg_tournaments(self):
         for url in ("https://challonge.com/tournament/x", "https://www.start.gg/hub/x", "https://www.start.gg/tournament/",
@@ -98,11 +159,11 @@ class TestLinks(unittest.TestCase):
                 self.assertIsNone(event_helper.startgg_short_name(url))
 
     def test_other_start_gg_pages_are_kept_as_typed(self):
-        # A league, hub or user page has more to its path than a short link.
         for url in ("https://www.start.gg/league/melty-league/details", "https://www.start.gg/hub/melty",
                     "https://www.start.gg/user/abc123", "https://www.start.gg/house-party/register"):
             with self.subTest(url=url):
                 self.assertIsNone(event_helper.startgg_short_name(url))
+                self.assertFalse(event_helper.has_startgg_link(url))
                 self.assertEqual(event_helper.normalize_event_url(url), url)
 
 
@@ -111,97 +172,211 @@ class TestTextFields(unittest.TestCase):
         self.assertEqual((event_helper.NAME_MAX, event_helper.FREQUENCY_MAX, event_helper.DESCRIPTION_MAX), (80, 60, 500))
 
     def test_exactly_at_cap_is_accepted(self):
-        fields, notes = event_helper.check_text_fields(
-            {"name": "n" * 80, "frequency": "f" * 60, "description": "d" * 500}, ONLINE)
-        self.assertEqual((len(fields["name"]), len(fields["frequency"]), len(fields["description"])), (80, 60, 500))
+        fields, notes = event_helper.check_text_fields({"fq": "f" * 60, "ds": "d" * 500}, "series")
+        self.assertEqual((len(fields["frequency"]), len(fields["description"])), (60, 500))
         self.assertEqual(notes, [])
 
-    def test_dated_types_have_no_frequency(self):
-        fields, _ = event_helper.check_text_fields(
-            {"name": "n", "frequency": "ignored", "event_url": "https://www.start.gg/tournament/x"}, MAJOR)
+    def test_a_standalone_event_has_no_frequency_and_needs_no_link(self):
+        fields, _ = event_helper.check_text_fields({"fq": "ignored", "eu": ""}, "standalone")
         self.assertNotIn("frequency", fields)
+        self.assertIsNone(fields["event_url"])
 
     def test_empty_optional_fields_become_none(self):
-        fields, _ = event_helper.check_text_fields({"name": "n", "frequency": "f", "description": "  "}, ONLINE)
+        fields, _ = event_helper.check_text_fields({"fq": "f", "ds": "  "}, "series")
         self.assertEqual((fields["description"], fields["event_url"], fields["community_url"]), (None, None, None))
 
 
-class TestCustomIds(unittest.TestCase):
-    def test_longest_pending_custom_id_fits_discords_limit_and_reads_back(self):
-        ref = event_helper.build_event_ref("d" + "9" * 20, "abcdef")
-        custom_id = event_helper.build_pending_custom_id(event_helper.EDIT_MODAL, ref, ONLINE, "latam-north",
-                                                         ("9" * 20, "N" * 32))
-        self.assertLessEqual(len(custom_id), 100)
-        owner_id, event_id, *pending = event_helper.split_custom_id(custom_id, 6)
-        event_type, region, (organizer_discord_id, organizer_name), left_out = event_helper.parse_pending(*pending)
-        self.assertEqual((owner_id, event_id, event_type, region, organizer_discord_id, left_out),
-                         ("d" + "9" * 20, "abcdef", ONLINE, "latam-north", "9" * 20, False))
-        self.assertTrue(organizer_name.startswith("N"))
+class TestDates(unittest.TestCase):
+    def test_typed_times_are_read_in_the_zone_and_stored_in_utc(self):
+        cases = (
+            ("2027-01-15 19:00", "America/New_York", False, "2027-01-16T00:00:00Z"),
+            ("2027-01-15T19:00", "Asia/Tokyo", False, "2027-01-15T10:00:00Z"),
+            ("2027-07-15 19:00", "America/New_York", False, "2027-07-15T23:00:00Z"),  # daylight time
+            ("2027-01-15", "America/New_York", False, "2027-01-15T05:00:00Z"),  # a date alone starts at 00:00
+            ("2027-01-15", "America/New_York", True, "2027-01-16T04:59:00Z"),  # and ends at 23:59
+            # 02:30 doesn't exist on 14 Mar 2027 in New York: zoneinfo's fold=0 reads it as standard time.
+            ("2027-03-14 02:30", "America/New_York", False, "2027-03-14T07:30:00Z"),
+            # 01:30 happens twice on 7 Nov 2027: fold=0 takes the first (daylight time).
+            ("2027-11-07 01:30", "America/New_York", False, "2027-11-07T05:30:00Z"),
+        )
+        for value, zone, is_end, expected in cases:
+            with self.subTest(value=value, zone=zone):
+                self.assertEqual(event_helper.parse_local_time(value, zone, is_end), expected)
 
-    def test_a_long_organizer_name_is_trimmed_to_fit(self):
-        custom_id = event_helper.build_pending_custom_id(event_helper.NEW_MODAL, None, ONLINE, "asia", ("1", "x" * 200))
-        self.assertEqual(len(custom_id), 100)
+    def test_anything_else_is_not_a_time(self):
+        for value in ("2027-02-30 10:00", "2027-01-15 25:00", "15/01/2027", "2027-1-5 19:00", "tomorrow",
+                      "2027-01-15 7pm", "2027-01-15  19:00"):
+            with self.subTest(value=value):
+                self.assertIsNone(event_helper.parse_local_time(value, "UTC", False))
 
-    def test_a_major_or_regional_carries_no_organizer_only_whether_one_was_given(self):
-        for event_type in (MAJOR, REGIONAL):
-            with self.subTest(event_type=event_type):
-                given = event_helper.build_pending_custom_id(event_helper.NEW_MODAL, None, event_type, "asia", ("1", "Melty NA"))
-                self.assertNotIn("Melty", given)
-                self.assertEqual(event_helper.parse_pending(*event_helper.split_custom_id(given, 4)),
-                                 (event_type, "asia", None, True))
-                none = event_helper.build_pending_custom_id(event_helper.NEW_MODAL, None, event_type, "asia", None)
-                self.assertEqual(event_helper.parse_pending(*event_helper.split_custom_id(none, 4)),
-                                 (event_type, "asia", None, False))
+    def test_stored_times_show_back_in_the_zone_of_the_edit(self):
+        self.assertEqual(event_helper.format_local_time("2027-01-16T00:00:00Z", "America/New_York"), "2027-01-15 19:00")
+        self.assertEqual(event_helper.format_local_time("2027-01-16T00:00:00Z", "Europe/Paris"), "2027-01-16 01:00")
+        for stored in (None, "", "2027-01-16", "soon"):
+            with self.subTest(stored=stored):
+                self.assertEqual(event_helper.format_local_time(stored, "UTC"), "")
 
-    def test_an_online_event_must_carry_an_organizer(self):
-        custom_id = event_helper.build_pending_custom_id(event_helper.NEW_MODAL, None, ONLINE, "asia", None)
-        with self.assertRaises(EventInputError):
-            event_helper.parse_pending(*event_helper.split_custom_id(custom_id, 4))
+    def test_a_round_trip_through_another_zone_keeps_the_time(self):
+        stored = "2027-01-16T00:00:00Z"
+        for zone in event_helper.TIMEZONES:
+            with self.subTest(zone=zone):
+                shown = event_helper.format_local_time(stored, zone)
+                self.assertEqual(event_helper.parse_local_time(shown, zone, False), stored)
+
+    def check(self, starts="", ends="", link=False):
+        return event_helper.check_dates({"st": starts, "en": ends}, "America/New_York", link, now=NOW)
+
+    def test_start_and_end(self):
+        self.assertEqual(self.check("2027-01-15 19:00", "2027-01-15 23:00"),
+                         ("2027-01-16T00:00:00Z", "2027-01-16T04:00:00Z", []))
+        self.assertEqual(self.check("2027-01-15 19:00"), ("2027-01-16T00:00:00Z", "2027-01-16T00:00:00Z", []))
+
+    def test_every_bad_date_has_a_note_and_never_refuses(self):
+        start = "2027-01-16T00:00:00Z"
+        cases = {
+            "no start, no link": (("", "", False), (None, None, [bot_messages.NO_DATES])),
+            "no start, a start.gg link": (("", "", True), (None, None, [])),
+            "an end alone": (("", "2027-01-15 23:00", True), (None, None, [bot_messages.END_WITHOUT_START])),
+            "a bad start": (("soon", "2027-01-15 23:00", False), (None, None, [bot_messages.BAD_START.format(value="soon")])),
+            "a bad end": (("2027-01-15 19:00", "late", False), (start, start, [bot_messages.BAD_END.format(value="late")])),
+            "an end before the start": (("2027-01-15 19:00", "2027-01-15 18:00", False),
+                                        (start, start, [bot_messages.END_BEFORE_START])),
+            "a past start": (("2026-11-01 19:00", "", False),
+                             ("2026-11-02T00:00:00Z", "2026-11-02T00:00:00Z", [bot_messages.START_PASSED])),
+        }
+        for case, (args, expected) in cases.items():
+            with self.subTest(case=case):
+                self.assertEqual(self.check(*args), expected)
+
+
+class TestCarriedValues(unittest.TestCase):
+    def build(self, pending, ref=None, event=None):
+        prefix = event_helper.EDIT_MODAL if ref else event_helper.NEW_MODAL
+        return event_helper.build_form(prefix, ref, pending, event=event).to_dict()
+
+    def round_trip(self, pending, typed=None, ref=None):
+        modal = self.build(pending, ref)
+        return event_helper.read_form(modal["data"]["custom_id"], _submitted(modal, typed or {"fq": "Weekly"}),
+                                      with_ref=bool(ref))
+
+    def test_what_the_command_decided_comes_back(self):
+        for choice in event_helper.EVENT_TYPES:
+            for game in event_helper.GAME_CHOICES:
+                with self.subTest(choice=choice, game=game):
+                    organizer = None if choice in ("major", "regional") else ("123456789012345678", "Melty NA")
+                    pending = _pending(choice, organizer=organizer, game=game, timezone="Asia/Tokyo", region="emea")
+                    _, back, left_out, _ = self.round_trip(pending)
+                    self.assertEqual((back, left_out), (pending, False))
+
+    def test_names_with_the_separator_accents_japanese_and_emoji_survive(self):
+        for name in ("Melty | Mondays", "Mêlée Fête", "メルティ杯 🍵", "a|b|c"):
+            with self.subTest(name=name):
+                _, back, _, _ = self.round_trip(_pending(name=name, organizer=("1" * 18, "Melty | NA")))
+                self.assertEqual((back.name, back.organizer), (name, ("1" * 18, "Melty | NA")))
+
+    def test_a_name_too_long_for_a_field_id_is_refused(self):
+        # 80 characters, each two UTF-16 units: the field id would be 163.
+        with self.assertRaises(EventInputError) as caught:
+            self.build(_pending(name="🍵" * 80))
+        self.assertEqual(str(caught.exception), bot_messages.NAME_TOO_LONG_FOR_FORM)
+        self.build(_pending(name="🍵" * 48))  # 3 + 96 = 99 units
+
+    def test_custom_ids_at_their_longest_fit_discords_limit(self):
+        ref = event_helper.build_event_ref("d" + "9" * 20, "a" * 20)
+        pending = _pending("online-series", organizer=("9" * 20, "N" * 80), name="M" * 80, timezone="Australia/Sydney")
+        for modal in (self.build(pending), self.build(pending, ref)):
+            self.assertLessEqual(len(modal["data"]["custom_id"]), 100)
+            for component in modal["data"]["components"]:
+                self.assertLessEqual(len(component["component"]["custom_id"]), 100)
+        self.assertEqual(len(self.build(pending, ref)["data"]["custom_id"]), 83)
+        self.assertEqual(len(self.build(pending)["data"]["custom_id"]), 39)
+        for button in (event_helper.EDIT_DETAILS_BUTTON, event_helper.REMOVE_BUTTON):
+            self.assertLessEqual(len(event_helper.build_custom_id(button, ref)), 100)
+
+    def test_a_major_carries_only_the_id_of_an_organizer_given(self):
+        modal = self.build(_pending("major", organizer=("1" * 18, "Melty NA")))
+        self.assertNotIn("Melty NA", str(modal))
+        _, back, left_out, _ = event_helper.read_form(modal["data"]["custom_id"], _submitted(modal, {}), with_ref=False)
+        self.assertEqual((back.organizer, left_out), (None, True))
+
+    def test_tampered_values_are_checked_again(self):
+        good = self.build(_pending())
+        values = _submitted(good, {"fq": "Weekly"})
+        prefix = event_helper.NEW_MODAL
+        cases = {
+            f"{prefix}|x|0|a|--|{'1' * 18}": bot_messages.PICK_FROM_LIST.format(option="type"),
+            f"{prefix}|s|9|a|--|{'1' * 18}": bot_messages.PICK_FROM_LIST.format(option="region"),
+            f"{prefix}|s|0|z|--|{'1' * 18}": bot_messages.PICK_FROM_LIST.format(option="game"),
+            f"{prefix}|s|0|a|99|{'1' * 18}": bot_messages.PICK_FROM_LIST.format(option="time zone"),
+            f"{prefix}|s|0|a|--|notanid": bot_messages.PICK_ORGANIZER,
+            f"{prefix}|s|0|a|--|": bot_messages.ORGANIZER_REQUIRED,
+            f"{prefix}|s|0|a|--": bot_messages.STALE_INTERACTION,
+        }
+        for custom_id, expected in cases.items():
+            with self.subTest(custom_id=custom_id), self.assertRaises(EventInputError) as caught:
+                event_helper.read_form(custom_id, values, with_ref=False)
+            self.assertEqual(str(caught.exception), expected)
+        custom_id = good["data"]["custom_id"]
+        for broken, expected in (({"fq": "Weekly"}, bot_messages.STALE_INTERACTION),
+                                 ({"fq": "Weekly", "ds|  ": "", "cu|Melty NA": ""}, bot_messages.NAME_BLANK),
+                                 ({"fq": "Weekly", "ds|Melty": "", "cu|": ""}, bot_messages.STALE_INTERACTION)):
+            with self.subTest(fields=broken), self.assertRaises(EventInputError) as caught:
+                event_helper.read_form(custom_id, broken, with_ref=False)
+            self.assertEqual(str(caught.exception), expected)
 
 
 class TestEventRecord(unittest.TestCase):
     def test_the_owner_comes_from_the_key_whatever_the_attributes_say(self):
         # An item written before the rename carries `organizer_id` and `host_*`, and no `owner_id`.
         legacy = {"PK": "ORG#d1", "SK": "EVENT#k7q2mz", "event_id": "k7q2mz", "organizer_id": "d2",
-                  "type": ONLINE, "region": "asia", "name": "Melty Mondays",
+                  "type": "online", "region": "asia", "name": "Melty Mondays",
                   "host_discord_id": "1", "host_name": "Melty NA", "frequency": "Weekly"}
         event = Event.from_dynamodb(legacy)
         self.assertEqual(event.owner_id, "d1")
-        self.assertEqual((event.organizer_discord_id, event.organizer_name), (None, None))
+        self.assertEqual((event.kind, event.games), (None, None))
         stored = event.to_dynamodb()
         self.assertEqual(stored["owner_id"], "d1")
-        for gone in ("organizer_id", "host_discord_id", "host_name", "organizer_discord_id", "organizer_name"):
+        for gone in ("organizer_id", "host_discord_id", "host_name", "organizer_discord_id", "kind", "games"):
             self.assertNotIn(gone, stored)
+
+    def test_kind_and_games_are_stored(self):
+        stored = _event("online", games=["aacc", "lumina"]).to_dynamodb()
+        self.assertEqual((stored["kind"], stored["type"], stored["games"]), ("standalone", "online", ["aacc", "lumina"]))
+        self.assertEqual(event_model.GAMES, ("aacc", "lumina"))
 
 
 class TestDescriptions(unittest.TestCase):
     def test_dates_are_discord_timestamps(self):
         # 12 Dec 2026 18:00 UTC is 1797098400; Discord shows it in each reader's own zone.
         self.assertEqual(event_helper.describe_dates("2026-12-12T18:00:00Z", None), "<t:1797098400:f>")
-        self.assertEqual(event_helper.describe_dates("2026-12-12T18:00:00Z", "2026-12-12T18:00:00Z"), "<t:1797098400:f>")
         self.assertEqual(event_helper.describe_dates("2026-12-12T18:00:00Z", "2026-12-13T18:00:00Z"),
                          "<t:1797098400:f> to <t:1797184800:f>")
 
     def test_a_stored_value_that_isnt_a_utc_time_shows_as_stored(self):
-        # A time with no offset would be read in the Lambda's zone, so it isn't converted.
         for value in ("2026-12-12", "2026-12-12T18:00:00", "soon"):
             with self.subTest(value=value):
                 self.assertEqual(event_helper.describe_dates(value, None), value)
 
     def test_list_lines(self):
         self.assertEqual(event_helper.describe_list_line(_event(frequency="Biweekly")),
-                         "- Melty Mondays (North America, Online): Biweekly")
-        self.assertEqual(event_helper.describe_list_line(_event(MAJOR, start_at="2027-02-14T15:00:00Z", end_at="2027-02-17T05:00:00Z")),
-                         "- Melty Mondays (North America, Major): <t:1802617200:f> to <t:1802840400:f>")
-        self.assertEqual(event_helper.describe_list_line(_event(REGIONAL)),
-                         "- Melty Mondays (North America, Regional): no dates yet")
+                         "- Melty Mondays (North America, Online series, AACC): Biweekly")
+        self.assertEqual(event_helper.describe_list_line(_event("major", games=["aacc", "lumina"],
+                                                                start_at="2027-02-14T15:00:00Z", end_at="2027-02-17T05:00:00Z")),
+                         "- Melty Mondays (North America, Major, AACC + Type Lumina): <t:1802617200:f> to <t:1802840400:f>")
+        self.assertEqual(event_helper.describe_list_line(_event("online", games=["lumina"])),
+                         "- Melty Mondays (North America, Online event, Type Lumina): no dates yet")
+
+    def test_a_record_the_rules_dont_accept_is_still_named(self):
+        broken = _event(kind=None, event_type="online", games=None, region="moon")
+        self.assertEqual(event_helper.describe_event(broken), "Melty Mondays (moon, online, no game)")
 
 
 class TestModal(unittest.TestCase):
-    def test_modals_fit_discords_limits(self):
-        for event_type, count in ((ONLINE, 5), (MAJOR, 4), (REGIONAL, 4)):
-            with self.subTest(event_type=event_type):
-                modal = event_helper.build_event_modal("event-new|x", event_type).to_dict()
+    def test_forms_fit_discords_limits(self):
+        for choice, count in (("online-series", 4), ("online", 5), ("major", 5), ("regional", 5)):
+            with self.subTest(choice=choice):
+                organizer = None if choice in ("major", "regional") else ("1" * 18, "Melty NA")
+                modal = event_helper.build_form("event-new", None, _pending(choice, organizer=organizer)).to_dict()
                 self.assertEqual(modal["type"], 9)
                 self.assertLessEqual(len(modal["data"]["title"]), 45)
                 labels = modal["data"]["components"]
@@ -212,6 +387,11 @@ class TestModal(unittest.TestCase):
                     self.assertLessEqual(len(label.get("description", "")), 100)
                     self.assertEqual(label["component"]["type"], 4)
                     self.assertLessEqual(label["component"]["max_length"], 4000)
+
+    def test_every_zone_label_fits_the_starts_description(self):
+        for zone, label in event_helper.TIMEZONES.items():
+            with self.subTest(zone=zone):
+                self.assertLessEqual(len(event_helper.STARTS_HINT.format(zone=label)), 100)
 
 
 if __name__ == "__main__":

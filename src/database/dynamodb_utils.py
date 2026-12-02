@@ -1,6 +1,6 @@
 """DynamoDB access for the bot's single table.
 
-Key scheme (meltysite docs/events-design.md, section 3): every item is an event,
+Key scheme (docs/events-design.md, section 2.1): every item is an event,
 - PK = "ORG#<owner_id>", SK = "EVENT#<event_id>"
 
 Ownership comes from the key: every write names one owner (whoever posted the

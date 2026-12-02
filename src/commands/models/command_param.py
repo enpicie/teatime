@@ -21,6 +21,9 @@ class CommandParam:
   choices: Optional[List[ParamChoice]]
   autocomplete: bool = False
   autocomplete_handler: Optional[Callable[["DiscordEvent", "AWSServices"], "AutocompleteResponse"]] = None
+  # String options only; Discord allows 0-6000 and 1-6000.
+  min_length: Optional[int] = None
+  max_length: Optional[int] = None
 
   def to_dict(self) -> dict:
       param_dict = {
@@ -32,4 +35,8 @@ class CommandParam:
       }
       if self.choices:
           param_dict["choices"] = [{"name": choice.name, "value": choice.value} for choice in self.choices]
+      if self.min_length is not None:
+          param_dict["min_length"] = self.min_length
+      if self.max_length is not None:
+          param_dict["max_length"] = self.max_length
       return param_dict

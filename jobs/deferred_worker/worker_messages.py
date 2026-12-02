@@ -6,10 +6,11 @@ EVENT_CHANGED = (
     "so I changed nothing. Use /event-list to see where it stands."
 )
 NO_DATES = (
-    "No dates: {reason}. It won't show on the events page until it has them; "
+    "No dates: {reason}. It won't be listed until it has them; "
     "use Edit details to check the link and save again."
 )
 NO_IMAGES = "I couldn't get its images from start.gg: {reason}. Save again to retry."
+DATES_FROM_STARTGG = "Dates come from start.gg for this link."
 DATES_KEPT = (
     "I couldn't check start.gg for changes: {reason}. "
     "I kept the dates it had; save again to retry."

@@ -1,28 +1,40 @@
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from database.models.subscriptable_mixin import SubscriptableMixin
 
+# Kinds (docs/events-design.md, section 2.2).
+# MIRROR: jobs/deferred_worker/startgg_lookup.py STANDALONE — keep in sync.
+SERIES = "series"
+STANDALONE = "standalone"
+
+# Types. A series is always online; a standalone event is any of the three.
 ONLINE = "online"
 MAJOR = "major"
 REGIONAL = "regional"
-# Types whose dates come from their start.gg tournament.
-DATED_TYPES = (MAJOR, REGIONAL)
+
+# Game codes, in the order every stored list keeps (section 2.3).
+AACC = "aacc"
+LUMINA = "lumina"
+GAMES = (AACC, LUMINA)
 
 
 @dataclass
 class Event(SubscriptableMixin):
-    """One event (events design 3.2), owned by whoever posted it.
+    """One event (docs/events-design.md, section 2.4), owned by whoever posted it.
 
     Stored as PK = "ORG#<owner_id>", SK = "EVENT#<event_id>". The owner is
     read from the key, never from an attribute, so items written before the
     owner attribute was renamed (they carry `organizer_id`) need no migration.
-    An online event has `frequency` and an organizer (the person shown on the
-    page); a major or regional has no organizer and has `start_at`/`end_at`,
-    UTC ISO 8601 times (2027-02-14T15:00:00Z) that only ever come from start.gg.
-    Any event may also have `icon_url` (the square icon) and `banner_url` (the
-    wide header), links to the images of the start.gg tournament its link leads
-    to, likewise only ever from start.gg.
+
+    `kind` and `event_type` make one of four pairs: a series is online, with
+    `frequency` and a required organizer; a standalone event is online (the
+    organizer optional), major or regional (no organizer), with `start_at` /
+    `end_at` in UTC (2027-02-14T15:00:00Z), from start.gg when its link is a
+    start.gg one and the lookup works, else typed. `games` is a list of game
+    codes. Any event may have `icon_url` and `banner_url`, only ever from
+    start.gg. A record written by hand may hold anything, so every field is
+    read as stored and checked where it is used.
     """
     class Keys:
         PK_ORG_PREFIX = "ORG#"
@@ -31,7 +43,9 @@ class Event(SubscriptableMixin):
 
         EVENT_ID = "event_id"
         OWNER_ID = "owner_id"
+        KIND = "kind"
         TYPE = "type"
+        GAMES = "games"
         REGION = "region"
         NAME = "name"
         ORGANIZER_DISCORD_ID = "organizer_discord_id"
@@ -50,8 +64,10 @@ class Event(SubscriptableMixin):
 
     event_id: str = field(metadata={'db_key': Keys.EVENT_ID})
     owner_id: str = field(metadata={'db_key': Keys.OWNER_ID})
-    event_type: str = field(metadata={'db_key': Keys.TYPE})
-    region: str = field(metadata={'db_key': Keys.REGION})
+    kind: Optional[str] = field(metadata={'db_key': Keys.KIND})
+    event_type: Optional[str] = field(metadata={'db_key': Keys.TYPE})
+    games: Optional[List[str]] = field(metadata={'db_key': Keys.GAMES})
+    region: Optional[str] = field(metadata={'db_key': Keys.REGION})
     name: str = field(metadata={'db_key': Keys.NAME})
     organizer_discord_id: Optional[str] = field(default=None, metadata={'db_key': Keys.ORGANIZER_DISCORD_ID})
     organizer_name: Optional[str] = field(default=None, metadata={'db_key': Keys.ORGANIZER_NAME})
@@ -71,7 +87,7 @@ class Event(SubscriptableMixin):
         attributes = {}
         for f in self.__dataclass_fields__.values():
             value = getattr(self, f.name)
-            if value not in (None, ""):
+            if value not in (None, "", []):
                 attributes[f.metadata['db_key']] = value
         return attributes
 
@@ -80,9 +96,11 @@ class Event(SubscriptableMixin):
         return cls(
             event_id=record[cls.Keys.EVENT_ID],
             owner_id=record[cls.Keys.PK].removeprefix(cls.Keys.PK_ORG_PREFIX),
+            kind=record.get(cls.Keys.KIND),
             event_type=record.get(cls.Keys.TYPE),
+            games=record.get(cls.Keys.GAMES),
             region=record.get(cls.Keys.REGION),
-            name=record.get(cls.Keys.NAME),
+            name=record.get(cls.Keys.NAME) or "",
             organizer_discord_id=record.get(cls.Keys.ORGANIZER_DISCORD_ID),
             organizer_name=record.get(cls.Keys.ORGANIZER_NAME),
             frequency=record.get(cls.Keys.FREQUENCY),

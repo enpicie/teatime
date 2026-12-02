@@ -1,18 +1,23 @@
 """The rules every event save goes through, and the text and payloads the
-event commands reply with (events design, sections 3.2, 4.1 and 5)."""
+event commands reply with (docs/events-design.md, sections 2 and 3)."""
 import re
 import secrets
 import string
 import unicodedata
-from typing import List, Optional, Tuple
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 import constants
+import database.models.event as event_model
+import utils.bot_messages as bot_messages
 import utils.message_helper as message_helper
 from commands.models.modal_response import ModalResponse, TextField
-from database.models.event import DATED_TYPES, MAJOR, ONLINE, REGIONAL, Event
+from database.models.event import Event
 
-# The site's five region tabs, in tab order: stored value -> label.
+# The five regions, in order: stored value -> label.
 REGIONS = {
     "north-america": "North America",
     "latam-north": "LATAM North",
@@ -21,8 +26,77 @@ REGIONS = {
     "asia": "Asia",
 }
 
-# Event types: stored value -> label.
-TYPES = {ONLINE: "Online", MAJOR: "Major", REGIONAL: "Regional"}
+
+@dataclass(frozen=True)
+class EventType:
+    """One choice of the `type` option: the stored kind and type, the label
+    organizers see, and the one-character code a form's custom_id carries."""
+    kind: str
+    event_type: str
+    label: str
+    code: str
+
+
+# The `type` option's choices (section 2.2): choice value -> what it stores.
+EVENT_TYPES = {
+    "online-series": EventType(event_model.SERIES, event_model.ONLINE, "Online series", "s"),
+    "online": EventType(event_model.STANDALONE, event_model.ONLINE, "Online event", "o"),
+    "major": EventType(event_model.STANDALONE, event_model.MAJOR, "Major", "m"),
+    "regional": EventType(event_model.STANDALONE, event_model.REGIONAL, "Regional", "r"),
+}
+
+
+@dataclass(frozen=True)
+class GameChoice:
+    """One choice of the `game` option: its label, the codes it stores, and
+    its one-character code in a form's custom_id."""
+    label: str
+    games: Tuple[str, ...]
+    code: str
+
+
+# The `game` option's choices (section 2.3). "Both" is never stored as such.
+GAME_CHOICES = {
+    "aacc": GameChoice("Actress Again Current Code", (event_model.AACC,), "a"),
+    "lumina": GameChoice("Type Lumina", (event_model.LUMINA,), "l"),
+    "both": GameChoice("Both", event_model.GAMES, "b"),
+}
+# How replies and lists name each stored game code.
+GAME_LABELS = {event_model.AACC: "AACC", event_model.LUMINA: "Type Lumina"}
+
+# The `timezone` option's choices (section 2.5): IANA name -> label. The
+# position is the two-digit code a form's custom_id carries.
+TIMEZONES = {
+    "America/Los_Angeles": "US Pacific",
+    "America/Denver": "US Mountain",
+    "America/Chicago": "US Central",
+    "America/New_York": "US Eastern",
+    "America/Mexico_City": "Mexico City",
+    "America/Bogota": "Bogotá",
+    "America/Lima": "Lima",
+    "America/Santiago": "Santiago",
+    "America/Sao_Paulo": "São Paulo",
+    "America/Argentina/Buenos_Aires": "Buenos Aires",
+    "UTC": "UTC",
+    "Europe/London": "UK",
+    "Europe/Paris": "Central Europe",
+    "Europe/Helsinki": "Eastern Europe",
+    "Asia/Dubai": "Gulf (Dubai)",
+    "Asia/Kolkata": "India",
+    "Asia/Singapore": "Singapore",
+    "Asia/Shanghai": "China",
+    "Asia/Tokyo": "Japan",
+    "Asia/Seoul": "Korea",
+    "Australia/Sydney": "Sydney",
+}
+# The zone typed dates are read in when the `timezone` option isn't given.
+REGION_ZONES = {
+    "north-america": "America/New_York",
+    "latam-north": "America/Mexico_City",
+    "south-america": "America/Sao_Paulo",
+    "emea": "Europe/Paris",
+    "asia": "Asia/Tokyo",
+}
 
 # Links must be https and on one of these hosts (or a subdomain, e.g. www.start.gg).
 # Noah adds hosts here as organizers need them.
@@ -37,17 +111,32 @@ FREQUENCY_MAX = 60
 DESCRIPTION_MAX = 500
 LINK_MAX = 200
 ORGANIZER_NAME_MAX = 80
+DATE_MAX = 16  # "YYYY-MM-DD HH:MM"
 
-# Modal field custom_ids, which are also the Event attribute names they fill.
-NAME = "name"
+# Event attribute names the form's fields fill.
 FREQUENCY = "frequency"
 DESCRIPTION = "description"
 EVENT_URL = "event_url"
 COMMUNITY_URL = "community_url"
 LINK_LABELS = {EVENT_URL: "event link", COMMUNITY_URL: "community link"}
 
+# The form's field keys (section 3.4). A field's custom_id is its key, and for
+# the Description and Community link fields, which every form has, the key,
+# the separator and a value the command carries to the submit: the event's
+# name and the organizer's name. A field id is split at its first separator.
+FREQUENCY_FIELD = "fq"
+EVENT_URL_FIELD = "eu"
+STARTS_FIELD = "st"
+ENDS_FIELD = "en"
+NAME_CARRIER = "ds"
+ORGANIZER_NAME_CARRIER = "cu"
+FIELD_ATTRIBUTES = {FREQUENCY_FIELD: FREQUENCY, EVENT_URL_FIELD: EVENT_URL,
+                    NAME_CARRIER: DESCRIPTION, ORGANIZER_NAME_CARRIER: COMMUNITY_URL}
+
 FREQUENCY_HINT = "How often this event runs (e.g. First Wed. of the month, Biweekly, etc.)"
-STARTGG_HINT = "e.g. https://www.start.gg/tournament/frosty-faustings-xix-2027"
+STARTGG_HINT = "A start.gg tournament link fills in the dates for you"
+STARTS_HINT = "YYYY-MM-DD HH:MM, 24-hour, {zone} time. Leave empty with a start.gg link"
+ENDS_HINT = "Optional. Same format and time zone"
 
 # custom_id prefixes for the modals and buttons this group sends.
 NEW_MODAL = "event-new"
@@ -56,19 +145,23 @@ EDIT_DETAILS_BUTTON = "event-details"
 REMOVE_BUTTON = "event-remove"
 CANCEL_BUTTON = "event-cancel"
 CUSTOM_ID_MAX = 100  # Discord's limit
+# The zone code a form carries when the `timezone` option wasn't given.
+NO_ZONE_CODE = "--"
 
-# Short codes keep a modal's custom_id, which carries the pending type,
-# region and organizer, under Discord's 100 characters.
-_TYPE_CODES = {ONLINE: "o", MAJOR: "m", REGIONAL: "r"}
 _REGION_CODES = {region: str(i) for i, region in enumerate(REGIONS)}
+_ZONE_CODES = {zone: f"{i:02d}" for i, zone in enumerate(TIMEZONES)}
 
-_OWNER_ID_PATTERN = re.compile(r"^[A-Za-z0-9]{1,40}$")
+# Owner ids the bot writes: "d" and a Discord user id (17 to 20 digits).
+_OWNER_ID_PATTERN = re.compile(r"^d\d{17,20}$")
 _EVENT_ID_PATTERN = re.compile(r"^[a-z0-9]{1,20}$")
 _DISCORD_ID_PATTERN = re.compile(r"^\d{1,20}$")
 # MIRROR: jobs/deferred_worker/worker_startgg_api.py _STARTGG_SLUG_PATTERN — keep in sync.
 _STARTGG_SLUG_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 # MIRROR: jobs/deferred_worker/worker_startgg_api.py _STARTGG_SHORT_NAME_PATTERN — keep in sync.
 _STARTGG_SHORT_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,99}$")
+_LOCAL_TIME_PATTERN = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?$")
+_UTC_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+_LOCAL_FORMAT = "%Y-%m-%d %H:%M"
 _EVENT_ID_ALPHABET = string.ascii_lowercase + string.digits
 _EVENT_ID_LENGTH = 6
 
@@ -83,18 +176,42 @@ class EventInputError(ValueError):
 ##########################################
 def check_region(value: Optional[str]) -> str:
     if value not in REGIONS:
-        raise EventInputError("Pick a region from the list.")
+        raise EventInputError(bot_messages.PICK_FROM_LIST.format(option="region"))
     return value
 
 def check_type(value: Optional[str]) -> str:
-    if value not in TYPES:
-        raise EventInputError("Pick a type from the list: Online, Major or Regional.")
+    """A `type` choice value (a key of EVENT_TYPES)."""
+    if value not in EVENT_TYPES:
+        raise EventInputError(bot_messages.PICK_FROM_LIST.format(option="type"))
+    return value
+
+def check_game(value: Optional[str]) -> str:
+    """A `game` choice value (a key of GAME_CHOICES)."""
+    if value not in GAME_CHOICES:
+        raise EventInputError(bot_messages.PICK_FROM_LIST.format(option="game"))
+    return value
+
+def check_timezone(value: Optional[str]) -> str:
+    if value not in TIMEZONES:
+        raise EventInputError(bot_messages.PICK_FROM_LIST.format(option="time zone"))
     return value
 
 def check_discord_id(value: Optional[str]) -> str:
     if not isinstance(value, str) or not _DISCORD_ID_PATTERN.match(value):
-        raise EventInputError("Pick the organizer from the list of server members.")
+        raise EventInputError(bot_messages.PICK_ORGANIZER)
     return value
+
+def type_choice_of(event: Event) -> Optional[str]:
+    """The `type` choice a stored event's kind and type make, or None when
+    they aren't one of the four pairs (a hand edit, or not migrated yet)."""
+    return next((key for key, t in EVENT_TYPES.items()
+                 if (t.kind, t.event_type) == (event.kind, event.event_type)), None)
+
+def game_choice_of(games) -> Optional[str]:
+    """The `game` choice a stored games list makes, or None when it isn't one."""
+    if not isinstance(games, (list, tuple)) or not games:
+        return None
+    return next((key for key, g in GAME_CHOICES.items() if set(g.games) == set(games)), None)
 
 
 ##########################################
@@ -110,6 +227,16 @@ def clean_text(value: Optional[str], keep_newlines: bool = False) -> str:
     if keep_newlines:
         return value.strip()
     return " ".join(value.split())
+
+def check_name(value: Optional[str]) -> str:
+    """The event's name as stored. Discord holds the option to 80 characters,
+    so only an edited request is ever too long."""
+    name = clean_text(value)
+    if not name:
+        raise EventInputError(bot_messages.NAME_BLANK)
+    if len(name) > NAME_MAX:
+        raise EventInputError(f"Event name is longer than {NAME_MAX} characters, so I changed nothing.")
+    return name
 
 def check_organizer_name(value: Optional[str]) -> str:
     """The organizer's display name as stored: plain text, cut to its cap."""
@@ -169,6 +296,10 @@ def startgg_short_name(link: Optional[str]) -> Optional[str]:
     short_name = segments[0].lower()
     return short_name if _STARTGG_SHORT_NAME_PATTERN.match(short_name) else None
 
+def has_startgg_link(link: Optional[str]) -> bool:
+    """A start.gg tournament or short link: the lookup runs for it."""
+    return bool(startgg_slug(link) or startgg_short_name(link))
+
 def normalize_event_url(link: Optional[str]) -> Optional[str]:
     """A start.gg tournament link becomes https://www.start.gg/tournament/<slug>
     and a short link https://www.start.gg/<short name>, silently dropping any
@@ -179,17 +310,15 @@ def normalize_event_url(link: Optional[str]) -> Optional[str]:
     short_name = startgg_short_name(link)
     return STARTGG_SHORT_URL.format(short_name=short_name) if short_name else link
 
-def check_text_fields(values: dict, event_type: str) -> Tuple[dict, List[str]]:
-    """Checks the modal's fields for this type. Returns (fields to save, notes
-    about dropped links). A missing required field or one over its cap raises:
-    Discord enforces both in the modal, so only an edited request gets here."""
-    fields = {
-        NAME: clean_text(values.get(NAME)),
-        DESCRIPTION: clean_text(values.get(DESCRIPTION), keep_newlines=True),
-    }
-    checks = [(NAME, "Event name", NAME_MAX, True), (DESCRIPTION, "Description", DESCRIPTION_MAX, False)]
-    if event_type == ONLINE:
-        fields[FREQUENCY] = clean_text(values.get(FREQUENCY))
+def check_text_fields(typed: Dict[str, str], kind: str) -> Tuple[dict, List[str]]:
+    """Checks the form's text fields for this kind. Returns (attributes to
+    save, notes about dropped links). A missing required field or one over its
+    cap raises: Discord enforces both in the form, so only an edited request
+    gets here."""
+    fields = {DESCRIPTION: clean_text(typed.get(NAME_CARRIER), keep_newlines=True)}
+    checks = [(DESCRIPTION, "Description", DESCRIPTION_MAX, False)]
+    if kind == event_model.SERIES:
+        fields[FREQUENCY] = clean_text(typed.get(FREQUENCY_FIELD))
         checks.append((FREQUENCY, "Frequency", FREQUENCY_MAX, True))
     for key, label, cap, required in checks:
         if len(fields[key]) > cap:
@@ -197,23 +326,84 @@ def check_text_fields(values: dict, event_type: str) -> Tuple[dict, List[str]]:
         if required and not fields[key]:
             raise EventInputError(f"{label} is required, so I saved nothing.")
 
-    event_url_input = clean_text(values.get(EVENT_URL))
-    if event_type in DATED_TYPES and not event_url_input:
-        raise EventInputError("Event link is required, so I saved nothing.")
-
     notes = []
-    for key, label in LINK_LABELS.items():
-        link, reason = check_link(clean_text(values.get(key)))
+    for key, field_key in ((EVENT_URL, EVENT_URL_FIELD), (COMMUNITY_URL, ORGANIZER_NAME_CARRIER)):
+        link, reason = check_link(clean_text(typed.get(field_key)))
         fields[key] = link
         if reason:
-            notes.append(f"I left out the {label}: {reason}.")
+            notes.append(f"I left out the {LINK_LABELS[key]}: {reason}.")
     fields[EVENT_URL] = normalize_event_url(fields[EVENT_URL])
     fields[DESCRIPTION] = fields[DESCRIPTION] or None
     return fields, notes
 
 
 ##########################################
-# Ids                                    #
+# Dates                                  #
+##########################################
+def zone_of(region: str, timezone_choice: Optional[str]) -> str:
+    """The zone dates in this form are typed in: the option, else the region's."""
+    return timezone_choice or REGION_ZONES.get(region, "UTC")
+
+def parse_local_time(value: str, zone: str, is_end: bool) -> Optional[str]:
+    """A typed time (YYYY-MM-DD HH:MM, or a date alone: 00:00 for a start,
+    23:59 for an end) in `zone`, as UTC (2027-02-14T15:00:00Z); None when it
+    isn't one. A time in a daylight-saving gap or overlap takes zoneinfo's
+    default (fold=0)."""
+    match = _LOCAL_TIME_PATTERN.match(value)
+    if not match:
+        return None
+    year, month, day, hour, minute = match.groups()
+    if hour is None:
+        hour, minute = ("23", "59") if is_end else ("00", "00")
+    try:
+        local = datetime(int(year), int(month), int(day), int(hour), int(minute), tzinfo=ZoneInfo(zone))
+    except ValueError:
+        return None
+    return local.astimezone(timezone.utc).strftime(_UTC_FORMAT)
+
+def format_local_time(utc_iso: Optional[str], zone: str) -> str:
+    """A stored UTC time as the form shows it in `zone`, or "" for none or a
+    stored value that isn't a UTC time."""
+    try:
+        moment = datetime.strptime(utc_iso or "", _UTC_FORMAT).replace(tzinfo=timezone.utc)
+    except ValueError:
+        return ""
+    return moment.astimezone(ZoneInfo(zone)).strftime(_LOCAL_FORMAT)
+
+def check_dates(typed: Dict[str, str], zone: str, startgg_link: bool,
+                now: Optional[datetime] = None) -> Tuple[Optional[str], Optional[str], List[str]]:
+    """(start_at, end_at, notes) from a standalone form's Starts and Ends
+    (section 3.7). Nothing here refuses a save: a bad date is left out and the
+    notes say why. With a start.gg link the lookup supplies the dates, so no
+    dates is no problem."""
+    starts, ends = clean_text(typed.get(STARTS_FIELD)), clean_text(typed.get(ENDS_FIELD))
+    notes = []
+    if not starts:
+        if ends:
+            notes.append(bot_messages.END_WITHOUT_START)
+        if not startgg_link:
+            notes.append(bot_messages.NO_DATES)
+        return None, None, notes
+    start_at = parse_local_time(starts, zone, is_end=False)
+    if start_at is None:
+        notes.append(bot_messages.BAD_START.format(value=starts))
+        return None, None, notes
+    end_at = start_at
+    if ends:
+        parsed_end = parse_local_time(ends, zone, is_end=True)
+        if parsed_end is None:
+            notes.append(bot_messages.BAD_END.format(value=ends))
+        elif parsed_end < start_at:
+            notes.append(bot_messages.END_BEFORE_START)
+        else:
+            end_at = parsed_end
+    if start_at < (now or datetime.now(timezone.utc)).strftime(_UTC_FORMAT):
+        notes.append(bot_messages.START_PASSED)
+    return start_at, end_at, notes
+
+
+##########################################
+# Ids and what a form carries            #
 ##########################################
 def new_event_id() -> str:
     return "".join(secrets.choice(_EVENT_ID_ALPHABET) for _ in range(_EVENT_ID_LENGTH))
@@ -226,7 +416,7 @@ def split_custom_id(custom_id: str, count: int) -> List[str]:
     separator. Wrong shape means a stale or edited request."""
     parts = custom_id.split(constants.CUSTOM_ID_SEPARATOR, count)[1:]
     if len(parts) != count:
-        raise EventInputError("That button or form has expired, so I changed nothing. Run the command again.")
+        raise EventInputError(bot_messages.STALE_INTERACTION)
     return parts
 
 def build_event_ref(owner_id: str, event_id: str) -> str:
@@ -238,30 +428,132 @@ def parse_event_ref(owner_id: Optional[str], event_id: Optional[str]) -> Optiona
         return owner_id, event_id
     return None
 
-def build_pending_custom_id(prefix: str, ref: Optional[str], event_type: str, region: str,
-                            organizer: Optional[Tuple[str, str]]) -> str:
-    """A modal's custom_id: prefix, [event ref,] type, region, organizer id,
-    organizer name. An online event carries its organizer, the name last and
-    trimmed so the whole fits Discord's limit. A major or regional lists no
-    organizer: it carries only the id of one that was given, so the save reply
-    can say it was left out, and never a name."""
-    organizer_discord_id, organizer_name = organizer or ("", "")
-    if event_type != ONLINE:
-        organizer_name = ""
-    head = [prefix] + ([ref] if ref else []) + [_TYPE_CODES[event_type], _REGION_CODES[region], organizer_discord_id]
-    custom_id = build_custom_id(*head, "")
-    return custom_id + organizer_name[:CUSTOM_ID_MAX - len(custom_id)]
 
-def parse_pending(type_code: str, region_code: str, organizer_discord_id: str,
-                  organizer_name: str) -> Tuple[str, str, Optional[Tuple[str, str]], bool]:
-    """Reads back (type, region, organizer, organizer left out), checking each
-    again. An online event must have an organizer; a major or regional never
-    keeps one, and "left out" says one was given anyway."""
-    event_type = check_type(next((t for t, code in _TYPE_CODES.items() if code == type_code), None))
+@dataclass
+class Pending:
+    """What the command decided, carried to the form's submit (section 3.4)."""
+    type_choice: str
+    region: str
+    game: str
+    timezone: Optional[str]
+    name: str
+    # (id, name) for an online event; for a major or regional only the id of
+    # one that was given, so the save can say it was left out.
+    organizer: Optional[Tuple[str, str]]
+
+    @property
+    def kind(self) -> str:
+        return EVENT_TYPES[self.type_choice].kind
+
+    @property
+    def event_type(self) -> str:
+        return EVENT_TYPES[self.type_choice].event_type
+
+    @property
+    def games(self) -> List[str]:
+        return list(GAME_CHOICES[self.game].games)
+
+    @property
+    def zone(self) -> str:
+        return zone_of(self.region, self.timezone)
+
+
+def _utf16_length(value: str) -> int:
+    return len(value.encode("utf-16-le")) // 2
+
+def _carrier_id(key: str, value: str) -> str:
+    """A field id carrying `value`. Refused when Discord might count it past
+    its 100: how it counts non-ASCII isn't documented, so this counts UTF-16
+    units, the most of the likely ways (section 3.4)."""
+    custom_id = build_custom_id(key, value)
+    if _utf16_length(custom_id) > CUSTOM_ID_MAX:
+        raise EventInputError(bot_messages.NAME_TOO_LONG_FOR_FORM)
+    return custom_id
+
+def build_form(prefix: str, ref: Optional[str], pending: Pending, event: Optional[Event] = None) -> ModalResponse:
+    """The form for the pending type (section 3.3), carrying what the command
+    decided; pre-filled from `event` when editing."""
+    event_type = EVENT_TYPES[pending.type_choice]
+    organizer_discord_id, organizer_name = pending.organizer or ("", "")
+    if event_type.event_type != event_model.ONLINE:
+        organizer_name = ""
+    zone_code = _ZONE_CODES[pending.timezone] if pending.timezone else NO_ZONE_CODE
+    head = [prefix] + ([ref] if ref else [])
+    custom_id = build_custom_id(*head, event_type.code, _REGION_CODES[pending.region],
+                                GAME_CHOICES[pending.game].code, zone_code, organizer_discord_id)
+
+    def value(key):
+        return getattr(event, key) if event else None
+
+    event_link = TextField(EVENT_URL_FIELD, "Event link", LINK_MAX, required=False, value=value(EVENT_URL))
+    description = TextField(_carrier_id(NAME_CARRIER, pending.name), "Description", DESCRIPTION_MAX,
+                            required=False, paragraph=True, value=value(DESCRIPTION))
+    community = TextField(_carrier_id(ORGANIZER_NAME_CARRIER, organizer_name), "Community link", LINK_MAX,
+                          required=False, value=value(COMMUNITY_URL))
+    if event_type.kind == event_model.SERIES:
+        fields = [
+            TextField(FREQUENCY_FIELD, "Frequency", FREQUENCY_MAX, required=True, value=value(FREQUENCY),
+                      description=FREQUENCY_HINT),
+            event_link, description, community,
+        ]
+    else:
+        zone = pending.zone
+        event_link.description = STARTGG_HINT
+        fields = [
+            event_link,
+            TextField(STARTS_FIELD, "Starts", DATE_MAX, required=False,
+                      value=format_local_time(value("start_at"), zone) or None,
+                      description=STARTS_HINT.format(zone=TIMEZONES.get(zone, zone))),
+            TextField(ENDS_FIELD, "Ends", DATE_MAX, required=False,
+                      value=format_local_time(value("end_at"), zone) or None, description=ENDS_HINT),
+            description, community,
+        ]
+    verb = "Edit" if event else "New"
+    return ModalResponse(custom_id=custom_id, title=f"{verb} {event_type.label.lower()}", fields=fields)
+
+def read_form(custom_id: str, values: Dict[str, str], with_ref: bool
+              ) -> Tuple[Optional[Tuple[str, str]], Pending, bool, Dict[str, str]]:
+    """Reads back a submitted form: (owner_id and event_id when editing, what
+    the command decided, whether an organizer given for a major or regional
+    was left out, the typed fields by field key). Every carried value is
+    checked again as if typed: a crafted request can carry only what its
+    sender could have typed."""
+    parts = split_custom_id(custom_id, 7 if with_ref else 5)
+    ref = (parts[0], parts[1]) if with_ref else None
+    type_code, region_code, game_code, zone_code, organizer_discord_id = parts[-5:]
+
+    type_choice = check_type(next((k for k, t in EVENT_TYPES.items() if t.code == type_code), None))
     region = check_region(next((r for r, code in _REGION_CODES.items() if code == region_code), None))
-    if event_type != ONLINE:
-        return event_type, region, None, bool(organizer_discord_id)
-    return event_type, region, (check_discord_id(organizer_discord_id), check_organizer_name(organizer_name)), False
+    game = check_game(next((k for k, g in GAME_CHOICES.items() if g.code == game_code), None))
+    timezone_choice = None
+    if zone_code != NO_ZONE_CODE:
+        timezone_choice = check_timezone(next((z for z, code in _ZONE_CODES.items() if code == zone_code), None))
+
+    typed, carried = {}, {}
+    for field_id, text in values.items():
+        key, separator, carried_value = field_id.partition(constants.CUSTOM_ID_SEPARATOR)
+        typed[key] = text
+        if separator:
+            carried[key] = carried_value
+    if NAME_CARRIER not in carried or ORGANIZER_NAME_CARRIER not in carried:
+        raise EventInputError(bot_messages.STALE_INTERACTION)
+    name = check_name(carried[NAME_CARRIER])
+
+    online = EVENT_TYPES[type_choice].event_type == event_model.ONLINE
+    organizer, left_out = None, False
+    if organizer_discord_id:
+        check_discord_id(organizer_discord_id)
+        if online:
+            organizer_name = check_organizer_name(carried[ORGANIZER_NAME_CARRIER])
+            if not organizer_name:
+                raise EventInputError(bot_messages.STALE_INTERACTION)
+            organizer = (organizer_discord_id, organizer_name)
+        else:
+            left_out = True
+    elif EVENT_TYPES[type_choice].kind == event_model.SERIES:
+        raise EventInputError(bot_messages.ORGANIZER_REQUIRED)
+    pending = Pending(type_choice, region, game, timezone_choice, name, organizer)
+    return ref, pending, left_out, typed
 
 
 ##########################################
@@ -282,76 +574,60 @@ def describe_dates(start_at: str, end_at: Optional[str]) -> str:
         return f"{when(start_at)} to {when(end_at)}"
     return when(start_at)
 
+def type_label(event: Event) -> str:
+    choice = type_choice_of(event)
+    return EVENT_TYPES[choice].label if choice else str(event.event_type)
+
+def games_label(games) -> str:
+    if not isinstance(games, (list, tuple)) or not games:
+        return "no game"
+    return " + ".join(GAME_LABELS.get(g, str(g)) for g in games)
+
+def describe_event(event: Event) -> str:
+    """"<name> (<region>, <type label>, <games>)", as lists and replies name it."""
+    region = REGIONS.get(event.region, str(event.region))
+    return f"{event.name} ({region}, {type_label(event)}, {games_label(event.games)})"
+
 def saved_head(event: Event) -> str:
     """The first lines of a save reply: the event, then its organizer if it
-    has one (only online events do). An online event's frequency ends the last
-    line; for a major or regional, the worker adds the dates there."""
-    head = f"Saved: {event.name} ({REGIONS.get(event.region, event.region)}, {TYPES.get(event.event_type, event.event_type)})"
+    has one. A series' frequency ends the last line; for a standalone event,
+    the dates go there."""
+    head = f"Saved: {describe_event(event)}"
     if event.organizer_name:
         head += f"\nOrganized by {event.organizer_name}"
-    if event.event_type == ONLINE:
+    if event.kind == event_model.SERIES:
         head += f" · {event.frequency}"
     return head
 
 def saved_tail(notes: List[str]) -> str:
-    return "\n".join([f"It's on the events page: {constants.EVENTS_PAGE_URL}", *notes])
+    return "\n".join(notes)
 
-NO_STARTGG_NOTE = (
-    "No dates: the event link isn't a start.gg tournament, so I can't get its dates. "
-    "It won't show on the events page until it has one; use Edit details to change the link."
-)
+def join_reply(*parts: str) -> str:
+    """Reply lines, leaving out empty parts."""
+    return "\n".join(part for part in parts if part)
 
 def describe_saved(event: Event, notes: List[str]) -> str:
-    """The reply after a save that needs no start.gg lookup (events design 4.1 step 3)."""
+    """The reply after a save that needs no start.gg lookup."""
     head = saved_head(event)
-    if event.event_type != ONLINE:
-        if event.start_at:
-            head += f" · {describe_dates(event.start_at, event.end_at)}"
-        else:
-            notes = [NO_STARTGG_NOTE, *notes]
-    return f"{head}\n{saved_tail(notes)}"
+    if event.kind == event_model.STANDALONE and event.start_at:
+        head += f" · {describe_dates(event.start_at, event.end_at)}"
+    return join_reply(head, saved_tail(notes))
 
 def describe_list_line(event: Event) -> str:
-    if event.event_type == ONLINE:
+    """A series by its frequency, a standalone event by its dates. A record
+    with no kind the rules know shows whichever it has."""
+    if event.kind == event_model.SERIES or (event.kind != event_model.STANDALONE and event.frequency):
         when = event.frequency
     elif event.start_at:
         when = describe_dates(event.start_at, event.end_at)
     else:
         when = "no dates yet"
-    kind = TYPES.get(event.event_type, event.event_type)
-    return f"- {event.name} ({REGIONS.get(event.region, event.region)}, {kind}): {when}"
+    return f"- {describe_event(event)}: {when}"
 
 
 ##########################################
 # Payloads                               #
 ##########################################
-def build_event_modal(custom_id: str, event_type: str, event: Optional[Event] = None) -> ModalResponse:
-    """The modal for this type (events design 4.1): online has five fields,
-    a major or regional four. Pre-filled from `event` when editing."""
-    def value(key):
-        return getattr(event, key) if event else None
-
-    if event_type == ONLINE:
-        fields = [
-            TextField(NAME, "Event name", NAME_MAX, required=True, value=value(NAME)),
-            TextField(FREQUENCY, "Frequency", FREQUENCY_MAX, required=True, value=value(FREQUENCY),
-                      description=FREQUENCY_HINT),
-            TextField(DESCRIPTION, "Description", DESCRIPTION_MAX, required=False, paragraph=True, value=value(DESCRIPTION)),
-            TextField(EVENT_URL, "Event link", LINK_MAX, required=False, value=value(EVENT_URL)),
-            TextField(COMMUNITY_URL, "Community link", LINK_MAX, required=False, value=value(COMMUNITY_URL)),
-        ]
-    else:
-        fields = [
-            TextField(NAME, "Event name", NAME_MAX, required=True, value=value(NAME)),
-            TextField(EVENT_URL, "Event link", LINK_MAX, required=True, value=value(EVENT_URL),
-                      description=STARTGG_HINT),
-            TextField(DESCRIPTION, "Description", DESCRIPTION_MAX, required=False, paragraph=True, value=value(DESCRIPTION)),
-            TextField(COMMUNITY_URL, "Community link", LINK_MAX, required=False, value=value(COMMUNITY_URL)),
-        ]
-    verb = "Edit" if event else "New"
-    title = f"{verb} online event" if event_type == ONLINE else f"{verb} {event_type}"
-    return ModalResponse(custom_id=custom_id, title=title, fields=fields)
-
 def _button(label: str, custom_id: str, style: int) -> dict:
     # https://discord.com/developers/docs/components/reference#button (type 2)
     return {"type": 2, "style": style, "label": label, "custom_id": custom_id}

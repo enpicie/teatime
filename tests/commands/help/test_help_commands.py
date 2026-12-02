@@ -1,4 +1,4 @@
-"""/help through bot.py: the approved text, privately, for anyone who can run it."""
+"""/help through bot.py: its text, privately, for anyone who can run it."""
 import unittest
 from unittest.mock import patch
 
@@ -6,12 +6,14 @@ import bot
 import constants
 from enums import DiscordCallbackType
 
-# Noah approved this text on 2026-12-01 (meltysite docs/dispatch/2026-12-01-host-becomes-organizer.md).
+# The text proposed in docs/events-design.md, section 3.2; Noah approves wording on sight before release.
 APPROVED = (
-    "**Teatime** puts your events on the meltysite events page.\n"
+    "**Teatime** keeps Melty Blood events (Actress Again Current Code and Type Lumina) for event pages.\n"
     "\n"
-    "`/event-add type region [organizer]` — Add an event. A form opens for the name and details. Online events require an organizer.\n"
-    "`/event-edit event [type] [region] [organizer]` — Change one of your events. Its form opens, filled in.\n"
+    "`/event-add name type game region [organizer] [timezone]` — Add an event. A form opens for the details. "
+    "Online series need an organizer.\n"
+    "`/event-edit event [name] [type] [game] [region] [organizer] [timezone]` — Change one of your events. "
+    "Its form opens, filled in.\n"
     "`/event-remove event` — Remove one of your events.\n"
     "`/event-list` — List your events.\n"
     "\n"
