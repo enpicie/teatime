@@ -3,7 +3,7 @@ GENERAL_ERROR = "Something went wrong! Please try again in a moment."
 
 EVENT_CHANGED = (
     "That event was removed, or its link or type changed, while I was checking start.gg, "
-    "so I changed nothing. Use /event-list to see where it stands."
+    "so I changed nothing. Open it with /event-edit or /series-edit to see where it stands."
 )
 NO_DATES = (
     "No dates: {reason}. It won't be listed until it has them; "

@@ -3,8 +3,6 @@ sends to Discord, so these catch registration failures before a deploy does."""
 import re
 import unittest
 
-from discord import AppCommandOptionType
-
 import commands.command_map as command_map
 import constants
 
@@ -72,41 +70,41 @@ class TestCommandMap(unittest.TestCase):
                 self.assertTrue(callable(handler))
                 self.assertNotIn(constants.CUSTOM_ID_SEPARATOR, prefix)
 
-    def test_the_commands_are_the_event_commands_and_help(self):
+    def test_the_commands_are_the_approved_set(self):
+        # Noah, 2026-12-02. /event-list is gone.
         self.assertEqual(
             set(command_map.command_map),
-            {"event-add", "event-edit", "event-remove", "event-list", "help"},
+            {"series-add", "series-edit", "event-add", "event-edit", "event-remove", "help"},
         )
 
-    def test_organizer_is_an_optional_user_option_on_add_and_edit(self):
-        for name in ("event-add", "event-edit"):
-            options = {p.name: p.to_dict() for p in command_map.command_map[name]["params"]}
-            with self.subTest(command=name):
-                self.assertNotIn("host", options)
-                organizer = options["organizer"]
-                self.assertEqual((organizer["type"], organizer["required"]), (AppCommandOptionType.user.value, False))
-                self.assertIn("required for online series", organizer["description"])
-                self.assertIn("optional for online events", organizer["description"])
+    def test_each_commands_options_and_choices(self):
+        def options(name):
+            return [p.to_dict() for p in command_map.command_map[name]["params"]]
 
-    def test_add_requires_name_type_game_and_region_and_edit_requires_only_the_event(self):
-        required = {name: [p.name for p in command_map.command_map[name]["params"] if p.required]
-                    for name in ("event-add", "event-edit")}
-        self.assertEqual(required, {"event-add": ["name", "type", "game", "region"], "event-edit": ["event"]})
-        for name in ("event-add", "event-edit"):
-            options = [p.name for p in command_map.command_map[name]["params"]]
-            with self.subTest(command=name):
-                self.assertTrue({"name", "type", "game", "region", "organizer", "timezone"} <= set(options))
+        def shape(name):
+            return [(o["name"], o["required"], o.get("autocomplete", False),
+                     [c["value"] for c in o.get("choices", [])]) for o in options(name)]
 
-    def test_the_choices_are_the_designs(self):
-        options = {p.name: p.to_dict() for p in command_map.command_map["event-add"]["params"]}
-        choices = {name: [(c["name"], c["value"]) for c in options[name]["choices"]] for name in ("type", "game")}
-        self.assertEqual(choices["type"], [("Online series", "online-series"), ("Online event", "online"),
-                                           ("Major", "major"), ("Regional", "regional")])
-        self.assertEqual(choices["game"], [("Actress Again Current Code", "aacc"), ("Type Lumina", "lumina"),
-                                           ("Both", "both")])
-        self.assertEqual(len(options["timezone"]["choices"]), 21)
-        for choice in options["timezone"]["choices"]:
-            self.assertLessEqual(len(choice["value"]), _DISCORD_DESCRIPTION_MAX)
+        regions = ["north-america", "latam-north", "south-america", "emea", "asia"]
+        games = ["aacc", "lumina", "both"]
+        self.assertEqual(shape("series-add"), [("name", True, False, []), ("game", True, False, games),
+                                               ("region", True, False, regions)])
+        self.assertEqual(shape("event-add"), [("name", True, False, []), ("type", True, False, ["online", "major", "regional"]),
+                                              ("game", True, False, games), ("region", True, False, regions)])
+        self.assertEqual(shape("series-edit"), [("series", True, True, [])])
+        for name in ("event-edit", "event-remove"):
+            self.assertEqual(shape(name), [("event", True, True, [])])
+        for name in ("series-add", "event-add"):
+            [name_option] = [o for o in options(name) if o["name"] == "name"]
+            self.assertEqual((name_option["min_length"], name_option["max_length"]), (1, 80))
+        add = {o["name"]: o for o in options("event-add")}
+        self.assertEqual([c["name"] for c in add["type"]["choices"]], ["Online", "Major", "Regional"])
+        self.assertEqual([c["name"] for c in add["game"]["choices"]], ["Actress Again Current Code", "Type Lumina", "Both"])
+
+    def test_no_command_takes_an_organizer_or_time_zone(self):
+        for name, entry in command_map.command_map.items():
+            with self.subTest(command=name):
+                self.assertFalse({"organizer", "timezone"} & {p.name for p in entry["params"]})
 
     def test_help_takes_no_options(self):
         self.assertEqual(command_map.command_map["help"]["params"], [])

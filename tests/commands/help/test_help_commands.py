@@ -10,13 +10,14 @@ from enums import DiscordCallbackType
 APPROVED = (
     "**Teatime** keeps Melty Blood events (Actress Again Current Code and Type Lumina) for event pages.\n"
     "\n"
-    "`/event-add name type game region [organizer] [timezone]` — Add an event. A form opens for the details. "
-    "Online series need an organizer.\n"
-    "`/event-edit event [name] [type] [game] [region] [organizer] [timezone]` — Change one of your events. "
-    "Its form opens, filled in.\n"
-    "`/event-remove event` — Remove one of your events.\n"
-    "`/event-list` — List your events.\n"
+    "`/series-add name game region` — Add an online series. A form opens for the details.\n"
+    "`/series-edit series` — Change one of your series. Its form opens, filled in.\n"
+    "`/event-add name type game region` — Add an online event, major or regional. "
+    "A form opens for the details.\n"
+    "`/event-edit event` — Change one of your events. Its form opens, filled in.\n"
+    "`/event-remove event` — Remove one of your series or events.\n"
     "\n"
+    "A name, game, region or type can't be changed: remove it and add it again.\n"
     "Only you can see Teatime's replies."
 )
 

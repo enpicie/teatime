@@ -40,7 +40,7 @@ class TestLambdaHandlerRouting(unittest.TestCase):
         self.assertEqual(response, constants.PING_PONG_RESPONSE)
 
     def test_application_command_routes_to_process_bot_command(self):
-        body = {"type": 2, "data": {"name": "event-list"}}
+        body = {"type": 2, "data": {"name": "help"}}
         command_response = {"type": 4, "data": {"content": "command handled"}}
         with patch.object(lambda_handler.bot, "process_bot_command", return_value=command_response) as mock_process:
             response = lambda_handler.lambda_handler(_make_event(body), Mock())
@@ -98,6 +98,14 @@ class TestLambdaHandlerRouting(unittest.TestCase):
             response = lambda_handler.lambda_handler(_make_event(body), Mock())
         self.assertEqual(response["type"], 4)
         self.assertTrue(response["data"]["content"])
+
+    def test_a_command_still_registered_at_discord_but_removed_here_gets_the_general_error(self):
+        # Registration never deletes a command (docs/events-design.md, section 6): /event-list stays
+        # at Discord until deleted by hand, and answers this until then.
+        body = {"type": 2, "data": {"name": "event-list", "options": []}, "member": {"user": {"id": "1"}}}
+        response = lambda_handler.lambda_handler(_make_event(body), Mock())
+        self.assertEqual(response["type"], 4)
+        self.assertEqual(response["data"]["content"], "Something went wrong! Please try again in a moment.")
 
     def test_empty_body_returns_not_lambda_event_message(self):
         event = {"body": "", "headers": {}}

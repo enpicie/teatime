@@ -87,13 +87,19 @@ class DiscordEvent:
         return self._get_event_field("data", "custom_id")
 
     def get_modal_values(self) -> dict:
-        """Text typed in a submitted modal, by field custom_id. Reads both the
-        action-row shape and the label shape Discord sends back."""
+        """What was entered in a submitted modal, by field custom_id: a text
+        input's `value`, or the first of a select's `values` ("" when none).
+        Reads both the action-row shape and the label shape Discord sends back."""
         values = {}
         for row in self.event_body.get("data", {}).get("components", []):
             children = row.get("components") or ([row["component"]] if "component" in row else [])
             for child in children:
-                if "custom_id" in child:
+                if "custom_id" not in child:
+                    continue
+                if "values" in child:
+                    chosen = child.get("values") or []
+                    values[child["custom_id"]] = chosen[0] if chosen and isinstance(chosen[0], str) else ""
+                else:
                     values[child["custom_id"]] = child.get("value") or ""
         return values
 

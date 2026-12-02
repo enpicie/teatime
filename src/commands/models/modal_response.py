@@ -1,11 +1,12 @@
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from enums import DiscordCallbackType
 
-# https://discord.com/developers/docs/components/reference
-LABEL = 18        # a label (and optional description) wrapping one modal field
+# https://docs.discord.com/developers/components/reference
+LABEL = 18        # a label (and optional description) wrapping one form field
 TEXT_INPUT = 4
+STRING_SELECT = 3
 SHORT = 1
 PARAGRAPH = 2
 
@@ -31,19 +32,48 @@ class TextField:
         }
         if self.value:
             text_input["value"] = self.value
-        label = {"type": LABEL, "label": self.label, "component": text_input}
-        if self.description:
-            label["description"] = self.description
-        return label
+        return _label(self.label, self.description, text_input)
+
+
+@dataclass
+class SelectField:
+    """A required single-choice dropdown in a form: a String Select inside a
+    Label, which Discord allows in modals. Its choice comes back on submit as
+    `values`, a list of the chosen option values (Component Reference,
+    "String Select")."""
+    custom_id: str
+    label: str            # Discord limit: 45 characters
+    options: List[Tuple[str, str]]  # (value, label); Discord limit: 25 options, 100 characters each
+    default: Optional[str] = None   # the value shown selected when the form opens
+    description: Optional[str] = None
+
+    def to_dict(self) -> dict:
+        select = {
+            "type": STRING_SELECT,
+            "custom_id": self.custom_id,
+            "options": [{"label": label, "value": value, **({"default": True} if value == self.default else {})}
+                        for value, label in self.options],
+            "min_values": 1,
+            "max_values": 1,
+            "required": True,
+        }
+        return _label(self.label, self.description, select)
+
+
+def _label(label: str, description: Optional[str], component: dict) -> dict:
+    wrapped = {"type": LABEL, "label": label, "component": component}
+    if description:
+        wrapped["description"] = description
+    return wrapped
 
 
 class ModalResponse:
     """Opens a modal form (at most 5 fields) in answer to a command or button."""
     custom_id: str
     title: str
-    fields: List[TextField]
+    fields: List[TextField | SelectField]
 
-    def __init__(self, custom_id: str, title: str, fields: List[TextField]):
+    def __init__(self, custom_id: str, title: str, fields: List[TextField | SelectField]):
         self.custom_id = custom_id
         self.title = title
         self.fields = fields
