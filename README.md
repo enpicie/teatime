@@ -1,8 +1,10 @@
 # teatime
 
-Teatime is the Discord bot trusted organizers use to put Melty Blood events on
-the meltysite events page. Organizers add, edit and remove their own events
-with slash commands and a short form; the site reads the same table.
+Teatime keeps Melty Blood events (Actress Again Current Code and Type Lumina)
+in one DynamoDB table, for any site that reads the table to show. Trusted
+organizers add, edit and remove their own events with slash commands and a
+short form. The design, and every rule below, is
+[docs/events-design.md](./docs/events-design.md).
 
 It is a serverless Discord bot on AWS Lambda, generated from
 [discord-bot-template](https://github.com/enpicie/discord-bot-template). There
@@ -14,14 +16,15 @@ the command map, runs it, and returns the reply.
 
 ```
 Discord ──POST──▶ API Gateway ──▶ bot Lambda (src/) ──reply──▶ Discord
-                                       │ start.gg dates
+                                       │ start.gg dates and images
                                        ▼
                                   SQS ──▶ worker Lambda (jobs/deferred_worker/) ──edit reply──▶ Discord
 ```
 
 The bot Lambda also uses:
-- **DynamoDB** for organizers and their events ([Database](#database))
-- **SQS → deferred worker Lambda** to read a major's or regional's dates from
+- **DynamoDB** for the events, with a stream of changes for sites that read
+  the table ([Database](#database))
+- **SQS → deferred worker Lambda** to read an event's dates and images from
   start.gg, which can take longer than Discord's 3 seconds ([Deferred work](#deferred-work))
 
 ## Setup
@@ -34,8 +37,8 @@ Everything Noah configures, in order. Most of it is by hand, once.
      Only command registration uses it; the Lambdas don't.
    - secret `STARTGG_API_KEY` = a start.gg API token (start.gg → Developer
      Settings). Each release writes it into the AWS secret
-     `teatime-startgg-api-token-prod`, which the deferred worker reads to get a
-     major's or regional's dates. The release fails without it.
+     `teatime-startgg-api-token-prod`, which the deferred worker reads to get an
+     event's dates and images. The release fails without it.
 
    The pipelines also use the org-level secrets `AWS_ROLE_ARN_LAMBDA_APIGW_DDB_SQS`
    (Terraform) and `AWS_ROLE_ARN_S3` (artifact upload), which repos in the
@@ -142,54 +145,33 @@ Error handling:
 
 | Command | Does |
 |---|---|
-| `/event-add type region [organizer]` | Opens the form for that type; Submit saves |
-| `/event-edit event [type] [region] [organizer]` | Opens the event's form pre-filled; a new type, region or organizer is saved on Submit |
+| `/event-add name type game region [organizer] [timezone]` | Opens the form for that type; Submit saves |
+| `/event-edit event [name] [type] [game] [region] [organizer] [timezone]` | Opens the event's form pre-filled; options given are saved on Submit |
 | `/event-remove event` | Asks first, with Remove and Cancel buttons |
 | `/event-list` | The caller's events |
 | `/help` | What each command does; answers anyone, with no role check, and changes nothing |
 
-`type` is Online, Major or Regional; `region` is one of the site's five tabs.
-`organizer` is a Discord user with no default, shown on the events page.
-An online event must have one: `/event-add type:Online` without it, or an
-`/event-edit` that would leave an online event without one, gets a private
-reply saying so and opens no form. An online event keeps its organizer when
-`/event-edit` leaves the option out. Majors and regionals have no organizer:
-one given is not saved (the reply says so), and switching an event to major or
-regional drops its organizer. The form
-(design: meltysite's `docs/events-design.md`, section 4.1):
+`type` is Online series, Online event, Major or Regional (stored as `kind` and
+`type`); `game` is Actress Again Current Code, Type Lumina or Both (stored as
+the list `games`); `region` is one of five. `organizer` is required for an
+online series, optional for an online event, and never kept for a major or
+regional. `timezone` is the zone for dates typed in the form; without it, the
+region's zone. Every rule, form field and reply is in the design doc, sections
+2 and 3.
 
-| Online ("New online event") | Major or regional ("New major" / "New regional") |
-|---|---|
-| Event name *, Frequency *, Description, Event link, Community link | Event name *, Event link * (a start.gg tournament), Description, Community link |
+The form for an online series asks for Frequency, Event link, Description and
+Community link; for an online event, major or regional, Event link, Starts,
+Ends, Description and Community link. The command's values reach the form's
+Submit inside the form's custom_ids, the name and organizer name in the
+Description and Community link fields' own ids (design doc, section 3.4), so
+nothing is written before a form opens.
 
-Every event whose link is a start.gg tournament or short link goes through
-one start.gg lookup, on add and on every save. A major's or regional's dates
-are never typed: the lookup reads its start and end times from the tournament
-and stores them in UTC. For every type, it also stores links to the
-tournament's images, kept for the events page and never shown in replies: start.gg's `profile` image becomes
-`icon_url` and its `banner` image `banner_url` (the first of each), only when
-the link is `https` on `images.start.gg` exactly, at most 2000 characters, with
-no login or port. An image the tournament no longer has is removed. A failed
-lookup changes nothing, and the reply keeps the dates the event already had. Replies show them as Discord timestamps, which each reader's
-Discord writes in their own time zone (`<t:UNIX:f>`, long date with short time;
-Discord's [message formatting reference](https://docs.discord.com/developers/reference),
-Timestamp Styles). The reply says
-"Saving…" and the [deferred worker](#deferred-work) edits it into the result.
-A link that isn't a start.gg tournament, or a failed lookup on an event with no
-dates yet, saves the event without dates (the page leaves it off) and the reply
-says why. Changing the link clears the dates and images; switching to online
-clears the dates. An online event gets only the images: it keeps its link as
-saved, so a series' short link keeps leading to its newest edition. A start.gg link
-is stored as `https://www.start.gg/tournament/<slug>`; anything after the slug
-is dropped. A start.gg short link (`https://www.start.gg/house-party`, with or
-without `/details`) works too: start.gg's API can't look one up, so the worker
-reads the redirect start.gg's website gives for it
-(`/tournament/<slug>/details`); on a major or regional it stores the
-tournament's own link along with the dates. Only a one-part path is a short
-link: other start.gg pages (`/league/<name>/details`, `/user/<id>`) are kept as
-typed and get no lookup. A short link that doesn't lead to a tournament gets no
-dates or images, and the reply says so. Every save replies with an **Edit details** button that reopens
-the form.
+Every event whose link is a start.gg tournament or short link goes through one
+start.gg lookup on every save: the reply says "Saving…" and the
+[deferred worker](#deferred-work) edits it into the result. A standalone
+event's start.gg dates replace typed ones; every event gets the tournament's
+images (`icon_url`, `banner_url`). Replies show dates as Discord timestamps
+(`<t:UNIX:f>`), which each reader's Discord writes in their own zone.
 
 Access, checked on every command, button and form:
 1. **The role.** The caller needs the `ORGANIZER_ROLE_ID` role
@@ -201,13 +183,11 @@ Access, checked on every command, button and form:
 3. **Admin.** Ids in `ADMIN_DISCORD_IDS` edit and remove any event, see every
    event in the `event` list, and pass step 1 without the role.
 
-Rules on what is saved ([event_helper.py](./src/commands/event/event_helper.py)):
-name up to 80 characters, frequency up to 60, description up to 500, links up
-to 200, all plain text; links must be `https` on the `LINK_HOSTS` list
-(start.gg, challonge.com, tonamel.com, discord.gg, discord.com,
-discordapp.com, and their subdomains), and a link that fails is left out with the reason in the reply.
-Add a host by adding it to `LINK_HOSTS`. The events page link in replies is
-`EVENTS_PAGE_URL` in [constants.py](./src/constants.py).
+Links must be `https` on the `LINK_HOSTS` list in
+[event_helper.py](./src/commands/event/event_helper.py) (start.gg,
+challonge.com, tonamel.com, discord.gg, discord.com, discordapp.com, and their
+subdomains); a link that fails is left out with the reason in the reply. Add a
+host by adding it to `LINK_HOSTS`.
 
 ## Database
 
@@ -217,29 +197,19 @@ There's one DynamoDB table (`teatime-data-prod`) with on-demand billing:
 |---|---|---|
 | `ORG#<owner_id>` | `EVENT#<event_id>` | one of that owner's events |
 
-An event has `event_id`, `owner_id` (who posted it), `type`, `region`, `name`,
-then `organizer_discord_id`, `organizer_name` and `frequency` (online) or
-`start_at` and `end_at` (major, regional; UTC ISO 8601 such as `2027-02-14T15:00:00Z`, straight
-from start.gg's `startAt` and `endAt`; with no `endAt`, `end_at` is `start_at`)
-and optional `icon_url` and `banner_url` (any type; links to the `profile` and
-`banner` images of the start.gg tournament its link leads to, stored only when
-there is one),
-and optional `description`,
-`event_url` and `community_url`, plus `created_at` and `updated_at`
-([models/event.py](./src/database/models/event.py)).
+Every field, which kinds and types have it, and example records are in the
+design doc, section 2 ([models/event.py](./src/database/models/event.py) holds
+them in code). Someone who posts through the bot has `owner_id` =
+`d<discord user id>`. Ownership comes from the key, never an attribute: every
+write touches only records under one owner's `PK`.
 
-Someone who posts through the bot has `owner_id` = `d<discord user id>`.
-Ownership comes from the key, never an attribute: every write touches only
-records under one owner's `PK`, and the owner is read back from the `PK`.
-Events saved by 1.1.1 and earlier carry the owner as `organizer_id` and a
-`host_*` pair; they work unchanged, and the next save rewrites them without
-those (an online one needs `organizer` before it can be edited).
+The table has a `KEYS_ONLY` stream for sites that read the table (Terraform
+output `dynamodb_stream_arn`); Teatime creates no consumer for it. The table
+has `prevent_destroy`, so a plan that would replace or destroy it fails.
 
-[src/database/](./src/database/) holds the access functions
-and dataclass models. Each model has a `Keys` class, fields with `db_key`
-metadata, and `from_dynamodb`. Test against a fake table with `moto`
-(`mock_aws`), started in `setUp` as
-[tests/commands/event/test_event_commands.py](./tests/commands/event/test_event_commands.py)
+[src/database/](./src/database/) holds the access functions and dataclass
+models. Test against a fake table with `moto` (`mock_aws`), started in `setUp`
+as [tests/commands/event/test_event_commands.py](./tests/commands/event/test_event_commands.py)
 does.
 
 ## Deferred work
@@ -254,9 +224,9 @@ lookup can take longer. So saving an event with a start.gg link is split in two:
    triggers it with the interaction and the details. It finds the tournament
    the link leads to and reads its dates and images from start.gg (token from
    the Secrets Manager secret named by `STARTGG_SECRET_NAME`), writes the images
-   (and, for a major or regional, the dates) in one update only if the event
-   still exists with the same link and is still dated or still online, and edits
-   the "Saving…" reply into the result.
+   (and, for a standalone event, the dates) in one update only if the event
+   still exists with the same link, kind and type, and edits the "Saving…" reply
+   into the result.
 
 The edit is authenticated by the interaction's own token, which is valid for
 15 minutes, so the worker doesn't need the bot token. The worker is packaged

@@ -3,16 +3,18 @@
 ## Project
 
 teatime — serverless Discord bot on AWS Lambda, generated from
-enpicie/discord-bot-template (the same foundation as Adomi-san). Trusted
-organizers add, edit and remove Melty Blood events for the meltysite events
-page; the design is meltysite's `docs/events-design.md`. One deployment, prod.
+enpicie/discord-bot-template (the same foundation as Adomi-san). Teatime owns
+the data for Melty Blood events (Actress Again Current Code and Type Lumina):
+trusted organizers add, edit and remove events, and sites read the table. It
+names and depends on no particular site. The design, and the source of truth,
+is `docs/events-design.md` in this repo. One deployment, prod.
 
 ## Stack
 
 - **Python 3.12** — Lambda runtime; single language across bot, jobs, and scripts.
 - **AWS Lambda + API Gateway v2** — serverless HTTP entry point for Discord interactions; zero idle cost.
 - **DynamoDB** (single table, pay-per-request) — one item per event, keyed by whoever posted it (`ORG#<owner_id>` / `EVENT#<event_id>`). Who may use the bot (organizer role, admins) is `config.env`, passed to the bot Lambda's environment.
-- **SQS + deferred worker Lambda** — work that can't finish inside Discord's 3-second deadline (start.gg date lookups).
+- **SQS + deferred worker Lambda** — work that can't finish inside Discord's 3-second deadline (start.gg date and image lookups).
 - **Terraform (S3 remote state via org composite action)** — one root, `terraform/infra`; state keyed per project/env.
 - **GitHub Actions** — release pipeline on version tags (tests, deploy prod, register commands). No dev deployment.
 
