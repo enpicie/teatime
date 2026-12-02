@@ -1,7 +1,7 @@
 # Central place to configure all the bot's static messages — where its
 # "personality" shows. Keep user-facing copy here, not inline in commands.
 # MIRROR: jobs/deferred_worker/worker_messages.py — keep in sync (GENERAL_ERROR)
-# Wording is Noah's to approve on sight (docs/events-design.md, section 3.7).
+# Wording is Noah's to approve on sight (docs/events-design.md, "Replies for every bad path").
 
 #############################
 # Error Messages           #
@@ -40,7 +40,7 @@ USE_SERIES_EDIT = "That's an online series, so I changed nothing. Edit it with `
 USE_EVENT_EDIT = "That's an event, not a series, so I changed nothing. Edit it with `/event-edit`."
 FORM_OUT_OF_DATE = "That event changed while the form was open, so I saved nothing. Run the command again."
 
-# Dates (docs/events-design.md, section 2.5).
+# Dates (docs/events-design.md, "Dates and time zones").
 NO_STARTGG_DATES = (
     "No dates: the event link isn't a start.gg tournament, so I can't get its dates. "
     "It won't be listed until it has one; use Edit details to change the link."
@@ -55,7 +55,7 @@ START_PASSED = "That start time has passed, so pages that hide past events won't
 #############################
 # Help                     #
 #############################
-# Wording for Noah to approve on sight before release (docs/events-design.md, section 3.2).
+# Wording for Noah to approve on sight before release (docs/events-design.md, "Commands").
 HELP = (
     "**Teatime** keeps Melty Blood events (Actress Again Current Code and Type Lumina) for event pages.\n"
     "\n"

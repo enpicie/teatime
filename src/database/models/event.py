@@ -3,7 +3,7 @@ from typing import Any, Dict, List, Optional
 
 from database.models.subscriptable_mixin import SubscriptableMixin
 
-# Kinds (docs/events-design.md, section 2.2).
+# Kinds (docs/events-design.md, "Kinds and types").
 # MIRROR: jobs/deferred_worker/startgg_lookup.py STANDALONE — keep in sync.
 SERIES = "series"
 STANDALONE = "standalone"
@@ -13,7 +13,7 @@ ONLINE = "online"
 MAJOR = "major"
 REGIONAL = "regional"
 
-# Game codes, in the order every stored list keeps (section 2.3).
+# Game codes, in the order every stored list keeps ("Games").
 # MIRROR: jobs/deferred_worker/worker_startgg_api.py STARTGG_VIDEOGAME_IDS keys — keep in sync.
 AACC = "aacc"
 LUMINA = "lumina"
@@ -22,7 +22,7 @@ GAMES = (AACC, LUMINA)
 
 @dataclass
 class Event(SubscriptableMixin):
-    """One event (docs/events-design.md, section 2.4), owned by whoever posted it.
+    """One event (docs/events-design.md, "Fields"), owned by whoever posted it.
 
     Stored as PK = "ORG#<owner_id>", SK = "EVENT#<event_id>". The owner is
     read from the key, never from an attribute, so items written before the
@@ -33,8 +33,9 @@ class Event(SubscriptableMixin):
     `start_at` / `end_at` in UTC (2027-02-14T15:00:00Z): an online event's
     from start.gg when its link is a start.gg one and the lookup works, else
     typed in its `timezone` (an IANA name); a major's or regional's only from
-    start.gg. A series instead has `current_start_at`: when the edition its
-    link leads to now starts, only ever from start.gg.
+    start.gg. An online record with a start.gg link also has `current_dates`: a map
+    from each of its game codes to {"start_at", "end_at"}, that game's next
+    start at the tournament its link leads to now, only ever from start.gg.
     `synced_at` is when start.gg was last read for any record.
     `games` is a list of game codes; the organizer is the creator. Any event may have `icon_url` and `banner_url`, only ever from
     start.gg. A record written by hand may hold anything, so every field is
@@ -58,8 +59,10 @@ class Event(SubscriptableMixin):
         START_AT = "start_at"
         END_AT = "end_at"
         TIMEZONE = "timezone"
-        # MIRROR: jobs/deferred_worker/startgg_lookup.py DATE_FIELDS, SYNCED_AT — keep in sync.
-        CURRENT_START_AT = "current_start_at"
+        # MIRROR: jobs/deferred_worker/startgg_lookup.py CURRENT_DATES, SYNCED_AT — keep in sync.
+        # Name it through a placeholder in any expression, as every attribute
+        # the worker writes is (CURRENT is a DynamoDB reserved word).
+        CURRENT_DATES = "current_dates"
         SYNCED_AT = "synced_at"
         DESCRIPTION = "description"
         EVENT_URL = "event_url"
@@ -83,7 +86,7 @@ class Event(SubscriptableMixin):
     start_at: Optional[str] = field(default=None, metadata={'db_key': Keys.START_AT})
     end_at: Optional[str] = field(default=None, metadata={'db_key': Keys.END_AT})
     timezone: Optional[str] = field(default=None, metadata={'db_key': Keys.TIMEZONE})
-    current_start_at: Optional[str] = field(default=None, metadata={'db_key': Keys.CURRENT_START_AT})
+    current_dates: Optional[Dict[str, Dict[str, str]]] = field(default=None, metadata={'db_key': Keys.CURRENT_DATES})
     synced_at: Optional[str] = field(default=None, metadata={'db_key': Keys.SYNCED_AT})
     description: Optional[str] = field(default=None, metadata={'db_key': Keys.DESCRIPTION})
     event_url: Optional[str] = field(default=None, metadata={'db_key': Keys.EVENT_URL})
@@ -98,7 +101,7 @@ class Event(SubscriptableMixin):
         attributes = {}
         for f in self.__dataclass_fields__.values():
             value = getattr(self, f.name)
-            if value not in (None, "", []):
+            if value not in (None, "", [], {}):
                 attributes[f.metadata['db_key']] = value
         return attributes
 
@@ -118,7 +121,7 @@ class Event(SubscriptableMixin):
             start_at=record.get(cls.Keys.START_AT),
             end_at=record.get(cls.Keys.END_AT),
             timezone=record.get(cls.Keys.TIMEZONE),
-            current_start_at=record.get(cls.Keys.CURRENT_START_AT),
+            current_dates=record.get(cls.Keys.CURRENT_DATES),
             synced_at=record.get(cls.Keys.SYNCED_AT),
             description=record.get(cls.Keys.DESCRIPTION),
             event_url=record.get(cls.Keys.EVENT_URL),

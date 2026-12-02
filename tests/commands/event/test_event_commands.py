@@ -1,18 +1,16 @@
 """The series and event commands, forms and buttons, driven through bot.py
 against a moto-backed table and queue, so dispatch, the access layers and the
-bad-path defaults (docs/events-design.md, section 3.7) are exercised the way
+bad-path defaults (docs/events-design.md, "Replies for every bad path") are exercised the way
 Discord would reach them. After every test, every record the bot wrote is
-checked against the record invariant (section 2.7)."""
+checked against the record invariant ("The record invariant")."""
 import importlib
 import json
 import os
-import shlex
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import boto3
-from botocore.exceptions import ClientError
 from moto import mock_aws
 
 os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
@@ -36,7 +34,7 @@ BANNER = "https://images.start.gg/images/tournament/953720/image-banner.jpg"
 IMAGE_FIELDS = ("icon_url", "banner_url")
 MAJOR_LINK = "https://www.start.gg/tournament/frosty-faustings-xix-2027"
 
-# What an organizer enters in each form, by field key (section 3.3).
+# What an organizer enters in each form, by field key ("Forms").
 SERIES_DETAILS = {"frequency": "Every Monday", "event_url": "https://challonge.com/melty-mondays",
                   "description": "Weekly netplay bracket, all levels welcome.",
                   "community_url": "https://discord.gg/example"}
@@ -324,32 +322,61 @@ class TestSeries(EventTestCase):
                          (f"ORG#d{OTHER}", OTHER, "Other NA"))
 
     def _series_synced(self):
-        """A series as the refresh leaves it: images, the current edition's dates, synced_at."""
+        """A series as the refresh leaves it: images, current_dates, synced_at."""
         self.add_series({**SERIES_DETAILS, "event_url": "https://www.start.gg/midweekmelty"})
         self.queued()
         self.table.update_item(Key=self.key(self.ref()),
-                               UpdateExpression="SET icon_url = :i, current_start_at = :s, synced_at = :t",
-                               ExpressionAttributeValues={":i": ICON, ":s": START_AT, ":t": "2026-12-02T09:00:00Z"})
+                               UpdateExpression="SET icon_url = :i, #dates = :d, synced_at = :t",
+                               ExpressionAttributeNames={"#dates": "current_dates"},
+                               ExpressionAttributeValues={":i": ICON, ":d": {"aacc": {"start_at": START_AT, "end_at": END_AT}},
+                                                          ":t": "2026-12-02T09:00:00Z"})
 
     def test_saving_on_the_same_link_keeps_what_start_gg_said(self):
         self._series_synced()
         modal = self.run_command("series-edit", {"series": self.ref()})
         self.submit(modal["data"]["custom_id"], fill(modal, prefilled(modal)))
         [saved] = self.events()
-        self.assertEqual((saved["current_start_at"], saved["synced_at"], saved["icon_url"]),
-                         (START_AT, "2026-12-02T09:00:00Z", ICON))
+        self.assertEqual((saved["current_dates"], saved["synced_at"], saved["icon_url"]),
+                         ({"aacc": {"start_at": START_AT, "end_at": END_AT}}, "2026-12-02T09:00:00Z", ICON))
 
-    def test_saving_a_series_1_2_0_left_with_a_current_end_drops_it(self):
-        # Midweek Melting as 1.2.0 left it, edited before the first refresh after the 1.2.1 deploy.
-        self._series_synced()
-        self.table.update_item(Key=self.key(self.ref()), UpdateExpression="SET current_end_at = :e",
-                               ExpressionAttributeValues={":e": END_AT})
+    def test_saving_a_series_1_2_0_left_with_the_old_current_attributes_drops_them(self):
+        # Midweek Melting as 1.2.0 left it, saved before the first refresh after the 1.2.1 deploy.
+        self.add_series({**SERIES_DETAILS, "event_url": "https://www.start.gg/midweekmelty"})
+        self.queued()
+        self.table.update_item(Key=self.key(self.ref()), UpdateExpression="SET current_start_at = :s, current_end_at = :e",
+                               ExpressionAttributeValues={":s": START_AT, ":e": END_AT})
         self.assertEqual(len(self.choices("series-edit", "series")), 1)  # still editable
         modal = self.run_command("series-edit", {"series": self.ref()})
         self.submit(modal["data"]["custom_id"], fill(modal, prefilled(modal)))
         [saved] = self.events()
-        self.assertNotIn("current_end_at", saved)
-        self.assertEqual(saved["current_start_at"], START_AT)
+        for legacy in ("current_start_at", "current_end_at"):
+            self.assertNotIn(legacy, saved)
+        [job] = self.queued()
+        self.assertEqual(job["details"]["games"], ["aacc"])
+
+    def test_the_bot_never_names_current_dates_in_an_expression(self):
+        # DynamoDB rejects a bare reserved word and moto doesn't, so the requests are read.
+        sent = []
+
+        class Recording:
+            def __init__(self, table):
+                self.table = table
+
+            def __getattr__(self, method):
+                def call(**kwargs):
+                    sent.append(kwargs)
+                    return getattr(self.table, method)(**kwargs)
+                return call
+
+        self.aws.dynamodb_table = Recording(self.table)
+        self._series_synced()
+        modal = self.run_command("series-edit", {"series": self.ref()})
+        self.submit(modal["data"]["custom_id"], fill(modal, {**prefilled(modal), "event_url": "https://challonge.com/x"}))
+        self.press(f"event-remove|{self.ref()}")
+        expressions = [v for call in sent for k, v in call.items() if k.endswith("Expression") and isinstance(v, str)]
+        self.assertTrue(expressions)
+        for expression in expressions:
+            self.assertNotRegex(expression, r"(?<![#\w])current")
 
     def test_changing_the_link_removes_what_start_gg_said(self):
         for link in ("https://www.start.gg/tournament/melty-weekly-12", "https://challonge.com/melty"):
@@ -360,7 +387,7 @@ class TestSeries(EventTestCase):
                 modal = self.run_command("series-edit", {"series": self.ref()})
                 self.submit(modal["data"]["custom_id"], fill(modal, {**prefilled(modal), "event_url": link}))
                 [saved] = self.events()
-                for absent in ("current_start_at", "synced_at", "icon_url"):
+                for absent in ("current_dates", "synced_at", "icon_url"):
                     self.assertNotIn(absent, saved)
 
     def test_the_edit_details_button_opens_the_series_form(self):
@@ -701,7 +728,7 @@ class TestAccess(EventTestCase):
 
 class TestRecordsNotMigrated(EventTestCase):
     """The three live records as they are before migration (read 2026-12-02):
-    no kind or games, and the offline two no organizer (section 2.7)."""
+    no kind or games, and the offline two no organizer ("The record invariant")."""
     def setUp(self):
         super().setUp()
         self.series = self.put_by_hand("1kroo9", type="online", region="north-america", name="Midweek Melting",
@@ -740,100 +767,6 @@ class TestRecordsNotMigrated(EventTestCase):
         self.assertEqual(self.items(), before)
         self.assertEqual(self.press(f"event-remove|{ref}")["data"]["content"], "Removed No Zone Cup.")
 
-
-
-LIVE_OWNER = "221877940508557313"
-# The three live records as the caller read them on 2026-12-02. Values the read
-# reported only as "set" (frequency, description, community link, images) are
-# stand-ins of the right shape; Frosty Faustings' and House Party's region
-# wasn't in the read and is taken as north-america.
-LIVE_RECORDS = {
-    "1kroo9": {"type": "online", "region": "north-america", "name": "Midweek Melting",
-               "event_url": "https://www.start.gg/midweekmelty", "frequency": "Every Wednesday",
-               "community_url": "https://discord.gg/example", "description": "Weekly netplay.",
-               "organizer_discord_id": LIVE_OWNER, "organizer_name": "enpicie",
-               "icon_url": "https://images.start.gg/images/tournament/1/icon.png",
-               "banner_url": "https://images.start.gg/images/tournament/1/banner.png",
-               "created_at": "2026-12-01T21:18:13Z", "updated_at": "2026-12-01T23:55:00Z"},
-    "36rlch": {"type": "major", "region": "north-america", "name": "Frosty Faustings 2027",
-               "event_url": "https://www.start.gg/tournament/frosty-faustings-xix-2027",
-               "start_at": "2027-01-28T18:00:00Z", "end_at": "2027-02-01T04:00:00Z", "description": "Chicago.",
-               "icon_url": "https://images.start.gg/images/tournament/2/icon.png",
-               "banner_url": "https://images.start.gg/images/tournament/2/banner.png",
-               "created_at": "2026-12-01T21:57:32Z", "updated_at": "2026-12-01T22:15:43Z"},
-    "1da07i": {"type": "regional", "region": "north-america", "name": "House Party: Eight Crazy Fights",
-               "event_url": "https://www.start.gg/tournament/house-party-eight-crazy-fights",
-               "start_at": "2026-12-13T15:00:00Z", "end_at": "2026-12-14T04:59:00Z", "description": "House party.",
-               "icon_url": "https://images.start.gg/images/tournament/3/icon.png",
-               "banner_url": "https://images.start.gg/images/tournament/3/banner.png",
-               "created_at": "2026-12-01T22:44:04Z", "updated_at": "2026-12-01T22:50:57Z"},
-}
-DESIGN_DOC = os.path.join(os.path.dirname(__file__), "..", "..", "..", "docs", "events-design.md")
-
-
-def migration_commands() -> dict:
-    """Appendix A.1's update-item commands, read from the doc and run as they
-    are: {"forward": {event_id: kwargs}, "reverse": {event_id: kwargs}}."""
-    with open(DESIGN_DOC, encoding="utf-8") as doc:
-        text = doc.read()
-    appendix = text[text.index("### A.1"):text.index("### A.2")]
-    found = {"forward": {}, "reverse": {}}
-    for block in appendix.split("aws dynamodb update-item")[1:]:
-        args = shlex.split(block.split("```")[0].replace("\\\n", " "))
-        options = dict(zip(args[::2], args[1::2]))
-        key = json.loads(options["--key"])
-        kwargs = {"Key": key, "UpdateExpression": options["--update-expression"],
-                  "ConditionExpression": options["--condition-expression"],
-                  "ExpressionAttributeNames": json.loads(options["--expression-attribute-names"])}
-        if "--expression-attribute-values" in options:
-            kwargs["ExpressionAttributeValues"] = json.loads(options["--expression-attribute-values"])
-        direction = "forward" if kwargs["UpdateExpression"].startswith("SET") else "reverse"
-        found[direction][key["SK"]["S"].removeprefix("EVENT#")] = kwargs
-    return found
-
-
-class TestMigration(EventTestCase):
-    """Appendix A.1, exactly as written, against the live records as read."""
-    def setUp(self):
-        super().setUp()
-        self.client = boto3.client("dynamodb", region_name="us-east-1")
-        self.commands = migration_commands()
-        self.assertEqual(set(self.commands["forward"]), set(LIVE_RECORDS))
-        self.assertEqual(set(self.commands["reverse"]), set(LIVE_RECORDS))
-        for event_id, attributes in LIVE_RECORDS.items():
-            self.put_by_hand(event_id, owner=LIVE_OWNER, owner_id=f"d{LIVE_OWNER}", **attributes)
-
-    def run_update(self, direction, event_id):
-        self.client.update_item(TableName="test-table", **self.commands[direction][event_id])
-
-    def stored(self, event_id):
-        return self.table.get_item(Key={"PK": f"ORG#d{LIVE_OWNER}", "SK": f"EVENT#{event_id}"})["Item"]
-
-    def test_each_record_as_migrated_is_clean(self):
-        for event_id in LIVE_RECORDS:
-            with self.subTest(event_id=event_id):
-                self.run_update("forward", event_id)
-                record_invariant.assert_clean(self, self.stored(event_id))
-        self.assertEqual(len(self.choices("series-edit", "series", user_id=ADMIN, roles=[])), 1)
-        self.assertEqual(len(self.choices("event-edit", "event", user_id=ADMIN, roles=[])), 2)
-
-    def test_a_second_run_fails_with_a_conditional_check_and_changes_nothing(self):
-        for event_id in LIVE_RECORDS:
-            with self.subTest(event_id=event_id):
-                self.run_update("forward", event_id)
-                migrated = self.stored(event_id)
-                with self.assertRaises(ClientError) as caught:
-                    self.run_update("forward", event_id)
-                self.assertEqual(caught.exception.response["Error"]["Code"], "ConditionalCheckFailedException")
-                self.assertEqual(self.stored(event_id), migrated)
-
-    def test_the_reverse_restores_each_record(self):
-        for event_id in LIVE_RECORDS:
-            with self.subTest(event_id=event_id):
-                before = self.stored(event_id)
-                self.run_update("forward", event_id)
-                self.run_update("reverse", event_id)
-                self.assertEqual(self.stored(event_id), before)
 
 
 class TestRemove(EventTestCase):

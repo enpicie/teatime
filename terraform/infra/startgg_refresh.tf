@@ -1,10 +1,10 @@
 # ── Feature: scheduled start.gg refresh ───────────────────────────────────────
-# docs/events-design.md, section 3.8. An EventBridge rule runs a second Lambda
+# docs/events-design.md, "The weekly refresh". An EventBridge rule runs a second Lambda
 # from the deferred worker's zip and layer (no pipeline change) once a week; it
 # re-reads start.gg for every linked record and stamps synced_at.
 #
 # Releasing this file needs the deploy role (AWS_ROLE_ARN_LAMBDA_APIGW_DDB_SQS,
-# tf-apigw-ddb-lambda-sqs) to have EventBridgeFullAccess first (section 6).
+# tf-apigw-ddb-lambda-sqs) to have EventBridgeFullAccess first ("Where it lives").
 # The rule/target/permission pattern follows tf-module-eventbridge-scheduled-lambda.
 
 locals {
@@ -86,7 +86,7 @@ resource "aws_lambda_function" "startgg_refresh" {
 }
 
 # Sundays at 10:00 UTC, which is 4am Central in winter and 5am in summer: a
-# rule's cron is UTC only (docs/events-design.md, section 3.8). Cron format:
+# rule's cron is UTC only (docs/events-design.md, "The weekly refresh"). Cron format:
 # https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-scheduled-rule-pattern.html
 resource "aws_cloudwatch_event_rule" "startgg_refresh_schedule" {
   name                = "${local.startgg_refresh_name}-schedule-${var.deployment_env}"

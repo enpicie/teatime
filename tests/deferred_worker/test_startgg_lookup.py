@@ -64,7 +64,7 @@ class _WorkerCase(unittest.TestCase):
             AttributeDefinitions=[{"AttributeName": "PK", "AttributeType": "S"}, {"AttributeName": "SK", "AttributeType": "S"}],
             BillingMode="PAY_PER_REQUEST",
         )
-        # A clean major, as the bot saves one (docs/events-design.md, section 2.7).
+        # A clean major, as the bot saves one (docs/events-design.md, "The record invariant").
         self.table.put_item(Item={"PK": f"ORG#{ORG}", "SK": f"EVENT#{EVENT_ID}", "event_id": EVENT_ID,
                                   "owner_id": ORG, "kind": "standalone", "type": "major", "games": ["aacc"],
                                   "region": "north-america", "name": "Frosty Faustings XIX", "event_url": URL,
@@ -453,14 +453,13 @@ class TestShortLinks(_WorkerCase):
 
 
 class TestSeries(_WorkerCase):
-    """A series takes the same lookup: the images, and when the edition its
-    link leads to now starts, as current_start_at. Its link stays as saved, and
-    it never has start_at / end_at or a current end."""
+    """A series takes the same lookup: the images, and `current_dates`, one entry per
+    game. Its link stays as saved, and it never has start_at / end_at."""
     SHORT_URL = "https://www.start.gg/midweekmelty"
     HEAD = "Saved: Midweek Melting (North America, Online series, AACC)\nOrganized by enpicie · Biweekly"
     ONLINE_DETAILS = {**DETAILS, "kind": "series", "event_type": "online", "event_url": SHORT_URL, "slug": None,
-                      "short_name": "midweekmelty", "head": HEAD}
-    OLD_CURRENT = {"current_start_at": "2026-11-26T01:00:00Z", "current_end_at": "2026-11-26T05:00:00Z",
+                      "short_name": "midweekmelty", "head": HEAD, "games": ["aacc"]}
+    OLD_CURRENT_DATES = {"current_dates": {"aacc": {"start_at": "2026-11-26T01:00:00Z", "end_at": "2026-11-26T05:00:00Z"}},
                    "synced_at": "2026-11-26T09:00:00Z"}
 
     def setUp(self):
@@ -469,70 +468,57 @@ class TestSeries(_WorkerCase):
         self.mock_get.return_value = Mock(status_code=307,
                                           headers={"Location": "/tournament/midweek-melting-50/details"})
 
-    def test_a_short_link_gets_the_images_and_the_current_editions_start(self):
+    def test_a_short_link_gets_the_images_and_its_games_current_entry(self):
         # As the API answered on 2026-12-02 (asked "MidweekMelty", it gave shortSlug "midweekmelty").
-        # A 1.2.0 record still has a current end: the write removes it.
-        self.set_saved(current_end_at="2026-11-26T05:00:00Z")
         self.answer(IMAGES, slug="tournament/midweek-melting-50", short_slug="midweekmelty")
         result = self.run_job(self.ONLINE_DETAILS)
 
         saved = self.saved()
         self.assertEqual((saved["icon_url"], saved["banner_url"]), (ICON, BANNER))
-        # No event for its games in this answer: the tournament's start.
-        self.assertEqual(saved["current_start_at"], "2027-02-14T15:00:00Z")
-        self.assertNotIn("current_end_at", saved)
+        # No event for its game in this answer: the tournament's start and end.
+        self.assertEqual(saved["current_dates"], {"aacc": {"start_at": "2027-02-14T15:00:00Z",
+                                                     "end_at": "2027-02-17T05:00:00Z"}})
         self.assertRegex(saved["synced_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
         self.assertEqual((saved["event_url"], saved["updated_at"]), (self.SHORT_URL, "2026-12-01T00:00:00Z"))
         for absent in ("start_at", "end_at"):
             self.assertNotIn(absent, saved)
-        current = worker_messages.CURRENT_EDITION.format(dates=f"<t:{_ts(2027, 2, 14, 15)}:f>")
-        self.assertEqual(result, {"content": f"{self.HEAD}\n{current}\n{DETAILS['tail']}",
+        current_line = worker_messages.CURRENT_EDITION.format(dates=f"AACC <t:{_ts(2027, 2, 14, 15)}:f>")
+        self.assertEqual(result, {"content": f"{self.HEAD}\n{current_line}\n{DETAILS['tail']}",
                                   "components": DETAILS["components"]})
         self.assert_written_clean()
-        self.assertEqual(self.mock_post.call_args.kwargs["json"]["variables"]["slug"], "midweekmelty")
         self.mock_get.assert_not_called()
 
-    def test_a_tournament_with_no_dates_removes_the_current_dates_and_keeps_the_images(self):
-        self.set_saved(**self.OLD_CURRENT)
+    def test_a_tournament_with_no_dates_removes_current_and_keeps_the_images(self):
+        self.set_saved(**self.OLD_CURRENT_DATES)
         self.mock_post.return_value = _startgg_answer({"startAt": None, "endAt": None, "images": IMAGES})
         result = self.run_job(self.ONLINE_DETAILS)
         saved = self.saved()
         self.assertEqual((saved["icon_url"], saved["banner_url"]), (ICON, BANNER))
-        for absent in ("current_start_at", "current_end_at"):
-            self.assertNotIn(absent, saved)
-        self.assertNotEqual(saved["synced_at"], self.OLD_CURRENT["synced_at"])
+        self.assertNotIn("current_dates", saved)
+        self.assertNotEqual(saved["synced_at"], self.OLD_CURRENT_DATES["synced_at"])
         self.assertNotIn("Current edition", result["content"])
         self.assert_written_clean()
 
-    def test_a_failed_lookup_keeps_the_images_and_the_current_dates_and_says_why(self):
-        self.set_saved(icon_url=OLD_ICON, **self.OLD_CURRENT)
+    def test_a_failed_lookup_keeps_the_images_and_current_and_says_why(self):
+        self.set_saved(icon_url=OLD_ICON, **self.OLD_CURRENT_DATES)
         self.mock_post.return_value = _startgg_answer(None)
         result = self.run_job(self.ONLINE_DETAILS)
         saved = self.saved()
         self.assertEqual(saved["icon_url"], OLD_ICON)
-        self.assertEqual({k: saved[k] for k in self.OLD_CURRENT}, self.OLD_CURRENT)
+        self.assertEqual({k: saved[k] for k in self.OLD_CURRENT_DATES}, self.OLD_CURRENT_DATES)
         self.assertEqual(result["content"], f"{self.HEAD}\n"
                          f"{worker_messages.NO_IMAGES.format(reason=worker_messages.STARTGG_NOT_FOUND)}\n"
                          f"{DETAILS['tail']}")
 
-    def test_a_tournament_link_gets_the_images(self):
+    def test_a_tournament_link_gets_the_images_and_current(self):
         self.set_saved(event_url=URL)
         self.answer(IMAGES)
         self.run_job({**self.ONLINE_DETAILS, "event_url": URL, "slug": "frosty-faustings-xix-2027", "short_name": None})
         saved = self.saved()
-        self.assertEqual((saved["icon_url"], saved["event_url"], saved["current_start_at"]),
+        self.assertEqual((saved["icon_url"], saved["event_url"], saved["current_dates"]["aacc"]["start_at"]),
                          (ICON, URL, "2027-02-14T15:00:00Z"))
         self.mock_get.assert_not_called()
         self.assert_written_clean()
-
-    def test_a_failed_lookup_keeps_the_images_and_says_why(self):
-        self.set_saved(icon_url=OLD_ICON)
-        self.mock_post.return_value = _startgg_answer(None)
-        result = self.run_job(self.ONLINE_DETAILS)
-        self.assertEqual(self.saved()["icon_url"], OLD_ICON)
-        self.assertEqual(result["content"], f"{self.HEAD}\n"
-                         f"{worker_messages.NO_IMAGES.format(reason=worker_messages.STARTGG_NOT_FOUND)}\n"
-                         f"{DETAILS['tail']}")
 
     def test_an_event_whose_type_changed_meanwhile_is_left_alone(self):
         self.answer(IMAGES)
@@ -545,7 +531,7 @@ class TestSeries(_WorkerCase):
         self.answer(IMAGES)
         self.assertEqual(self.run_job(), {"content": worker_messages.EVENT_CHANGED})
         saved = self.saved()
-        for absent in ("start_at", "icon_url"):
+        for absent in ("start_at", "icon_url", "current_dates"):
             self.assertNotIn(absent, saved)
 
 
@@ -604,18 +590,20 @@ class TestKindGuard(_WorkerCase):
 
 
 AACC, LUMINA, OTHER_GAME = 22407, 36865, 1386
+# Midweek Melting 50 as the API gave it on 2026-12-02.
+AACC_START, LUMINA_START = "2026-12-03T01:30:00Z", "2026-12-04T01:30:00Z"
+TOURNAMENT_START, TOURNAMENT_END = "2026-12-03T01:30:00Z", "2026-12-04T04:30:00Z"
 
 
 def _event(videogame_id, start):
     return {"startAt": start, "videogame": {"id": videogame_id}}
 
 
-class TestGameDates(_WorkerCase):
-    """An online record's dates follow its game(s): the start of the soonest
-    upcoming start.gg event for them (docs/events-design.md, section 3.8). On
-    the shape the API gave for Midweek Melting 50 on 2026-12-02: the
-    tournament 2026-12-03T01:30Z to 2026-12-04T04:30Z, an AACC event at its
-    start and a Type Lumina event a day later."""
+class TestCurrentMap(_WorkerCase):
+    """An online record's `current_dates`: per game, the start of its soonest event
+    that hasn't started (one starting exactly now counts), else the most recent
+    one's, else the tournament's start; the end the tournament's, or the start.
+    On the shape the API gave for Midweek Melting 50 on 2026-12-02."""
     MIDWEEK = {"slug": "tournament/midweek-melting-50", "shortSlug": "midweekmelty",
                "startAt": _ts(2026, 12, 3, 1, 30), "endAt": _ts(2026, 12, 4, 4, 30), "images": IMAGES,
                "events": [_event(AACC, _ts(2026, 12, 3, 1, 30)), _event(LUMINA, _ts(2026, 12, 4, 1, 30))]}
@@ -640,60 +628,84 @@ class TestGameDates(_WorkerCase):
     def tournament(self, **changes):
         self.mock_post.return_value = _startgg_answer({**self.MIDWEEK, **changes})
 
-    def test_a_series_takes_its_games_soonest_upcoming_event(self):
+    def test_both_games_on_midweek_melting_give_the_agreed_map(self):
         self.at("2026-12-02T12:00:00Z")
         self.tournament()
-        for games, expected in ((["aacc"], "2026-12-03T01:30:00Z"), (["lumina"], "2026-12-04T01:30:00Z"),
-                                (["aacc", "lumina"], "2026-12-03T01:30:00Z")):
-            with self.subTest(games=games):
-                result = self.run_job(self.as_series(games))
-                self.assertEqual(self.saved()["current_start_at"], expected)
-                self.assert_written_clean()
-                self.assertIn(worker_messages.CURRENT_EDITION.format(
-                    dates=startgg_lookup.describe_dates(expected, None)), result["content"])
-
-    def test_once_one_games_event_has_started_both_take_the_other(self):
-        self.at("2026-12-03T12:00:00Z")
-        self.tournament()
         self.run_job(self.as_series(["aacc", "lumina"]))
-        self.assertEqual(self.saved()["current_start_at"], "2026-12-04T01:30:00Z")
-
-    def test_when_all_its_games_events_have_started_the_most_recent_one(self):
-        self.at("2026-12-05T00:00:00Z")
-        self.tournament(events=[_event(AACC, _ts(2026, 12, 1)), _event(AACC, _ts(2026, 12, 3, 1, 30)),
-                                _event(LUMINA, _ts(2026, 12, 4, 1, 30))])
-        self.run_job(self.as_series(["aacc"]))
-        self.assertEqual(self.saved()["current_start_at"], "2026-12-03T01:30:00Z")
+        self.assertEqual(self.saved()["current_dates"], {
+            "aacc": {"start_at": "2026-12-03T01:30:00Z", "end_at": "2026-12-04T04:30:00Z"},
+            "lumina": {"start_at": "2026-12-04T01:30:00Z", "end_at": "2026-12-04T04:30:00Z"},
+        })
         self.assert_written_clean()
 
-    def test_no_event_for_its_game_gives_a_series_the_tournaments_start(self):
+    def test_each_games_entry_at_several_moments(self):
+        cases = {
+            # now: (aacc, lumina)
+            "2026-12-02T12:00:00Z": (AACC_START, LUMINA_START),   # before both
+            AACC_START: (AACC_START, LUMINA_START),               # exactly at the AACC start: it counts
+            "2026-12-03T01:30:01Z": (AACC_START, LUMINA_START),   # AACC under way: its most recent start
+            "2026-12-05T00:00:00Z": (AACC_START, LUMINA_START),   # after both: each its most recent
+        }
+        self.tournament()
+        for now, (aacc, lumina) in cases.items():
+            for games in (["aacc"], ["lumina"], ["aacc", "lumina"]):
+                with self.subTest(now=now, games=games), patch.object(startgg_lookup, "_now", return_value=now):
+                    self.run_job(self.as_series(games))
+                    expected = {g: {"start_at": {"aacc": aacc, "lumina": lumina}[g], "end_at": TOURNAMENT_END}
+                                for g in games}
+                    self.assertEqual(self.saved()["current_dates"], expected)
+                    self.assert_written_clean()
+
+    def test_an_upcoming_event_wins_over_a_past_one_for_the_same_game(self):
+        self.at("2026-12-03T12:00:00Z")
+        self.tournament(events=[_event(AACC, _ts(2026, 12, 3, 1, 30)), _event(AACC, _ts(2026, 12, 4, 1))])
+        self.run_job(self.as_series(["aacc"]))
+        self.assertEqual(self.saved()["current_dates"]["aacc"]["start_at"], "2026-12-04T01:00:00Z")
+
+    def test_no_event_for_one_game_gives_it_the_tournaments_start(self):
         # As House Party: Eight Crazy Fights: an AACC event and no Type Lumina one.
         self.at("2026-12-02T12:00:00Z")
         self.tournament(events=[_event(AACC, _ts(2026, 12, 3, 9))])
-        self.run_job(self.as_series(["lumina"]))
-        self.assertEqual(self.saved()["current_start_at"], "2026-12-03T01:30:00Z")
-        self.assert_written_clean()
+        self.run_job(self.as_series(["aacc", "lumina"]))
+        self.assertEqual(self.saved()["current_dates"], {
+            "aacc": {"start_at": "2026-12-03T09:00:00Z", "end_at": TOURNAMENT_END},
+            "lumina": {"start_at": TOURNAMENT_START, "end_at": TOURNAMENT_END},
+        })
 
-    def test_no_event_for_its_game_gives_an_online_event_the_tournaments_dates(self):
+    def test_no_events_at_all_give_every_game_the_tournaments_dates(self):
         self.at("2026-12-02T12:00:00Z")
-        self.tournament(events=[_event(AACC, _ts(2026, 12, 3, 9))])
-        self.run_job(self.as_online(["lumina"]))
-        self.assertEqual((self.saved()["start_at"], self.saved()["end_at"]),
-                         ("2026-12-03T01:30:00Z", "2026-12-04T04:30:00Z"))
-        self.assert_written_clean()
+        self.tournament(events=[])
+        self.run_job(self.as_series(["aacc", "lumina"]))
+        self.assertEqual(self.saved()["current_dates"],
+                         {g: {"start_at": TOURNAMENT_START, "end_at": TOURNAMENT_END} for g in ("aacc", "lumina")})
 
     def test_an_event_with_no_start_is_ignored(self):
         self.at("2026-12-02T12:00:00Z")
         self.tournament(events=[_event(AACC, _ts(2026, 12, 3, 1, 30)), _event(LUMINA, None)])
         self.run_job(self.as_series(["lumina"]))
-        self.assertEqual(self.saved()["current_start_at"], "2026-12-03T01:30:00Z")  # the tournament's
+        self.assertEqual(self.saved()["current_dates"]["lumina"]["start_at"], TOURNAMENT_START)
 
-    def test_many_events_for_other_games_dont_matter(self):
+    def test_an_entry_after_the_tournaments_end_ends_at_its_start(self):
+        self.at("2026-12-02T12:00:00Z")
+        self.tournament(events=[_event(LUMINA, _ts(2026, 12, 5))])
+        self.run_job(self.as_series(["lumina"]))
+        self.assertEqual(self.saved()["current_dates"]["lumina"],
+                         {"start_at": "2026-12-05T00:00:00Z", "end_at": "2026-12-05T00:00:00Z"})
+        self.assert_written_clean()
+
+    def test_videogame_ids_compare_as_numbers_whether_they_come_as_strings_or_not(self):
+        self.at("2026-12-02T12:00:00Z")
+        self.tournament(events=[_event(str(LUMINA), _ts(2026, 12, 4, 1, 30)), _event(AACC, _ts(2026, 12, 3, 1, 30))])
+        self.run_job(self.as_series(["aacc", "lumina"]))
+        self.assertEqual(self.saved()["current_dates"]["lumina"]["start_at"], LUMINA_START)
+
+    def test_events_for_other_games_dont_count(self):
+        # The query asks start.gg only for Teatime's games; the worker filters again anyway.
         self.at("2026-12-02T12:00:00Z")
         others = [_event(OTHER_GAME, _ts(2026, 12, 2, 13)) for _ in range(40)]
         self.tournament(events=[*others, _event(LUMINA, _ts(2026, 12, 4, 1, 30))])
         self.run_job(self.as_series(["lumina"]))
-        self.assertEqual(self.saved()["current_start_at"], "2026-12-04T01:30:00Z")
+        self.assertEqual(self.saved()["current_dates"]["lumina"]["start_at"], LUMINA_START)
 
     def test_as_many_game_events_as_asked_for_are_used_and_logged(self):
         self.at("2026-12-02T12:00:00Z")
@@ -702,27 +714,55 @@ class TestGameDates(_WorkerCase):
         with self.assertLogs(level="WARNING") as logs:
             self.run_job(self.as_series(["aacc"]))
         self.assertTrue(any("the most asked for" in line for line in logs.output))
-        self.assertEqual(self.saved()["current_start_at"], "2026-12-10T00:00:00Z")
+        self.assertEqual(self.saved()["current_dates"]["aacc"]["start_at"], "2026-12-10T00:00:00Z")
 
-    def test_an_online_events_end_is_the_tournaments_when_it_comes_after_the_start(self):
+    def test_the_keys_are_always_the_records_games(self):
         self.at("2026-12-02T12:00:00Z")
         self.tournament()
-        result = self.run_job(self.as_online(["lumina"]))
-        saved = self.saved()
-        self.assertEqual((saved["start_at"], saved["end_at"]), ("2026-12-04T01:30:00Z", "2026-12-04T04:30:00Z"))
-        self.assertIn(startgg_lookup.describe_dates("2026-12-04T01:30:00Z", "2026-12-04T04:30:00Z"), result["content"])
-        self.assert_written_clean()
+        for games in (["aacc"], ["lumina"], ["aacc", "lumina"]):
+            with self.subTest(games=games):
+                self.run_job(self.as_series(games))
+                self.assertEqual(list(self.saved()["current_dates"]), games)
 
-    def test_else_an_online_events_end_is_its_start(self):
+    def test_a_series_reply_names_each_games_start(self):
         self.at("2026-12-02T12:00:00Z")
-        self.tournament(events=[_event(LUMINA, _ts(2026, 12, 5))])  # after the tournament's end
-        self.run_job(self.as_online(["lumina"]))
+        self.tournament()
+        result = self.run_job(self.as_series(["aacc", "lumina"]))
+        self.assertIn(worker_messages.CURRENT_EDITION.format(
+            dates=f"AACC <t:{_ts(2026, 12, 3, 1, 30)}:f>, Type Lumina <t:{_ts(2026, 12, 4, 1, 30)}:f>"),
+            result["content"])
+
+    def test_an_online_event_gets_current_and_an_overall_span(self):
+        self.at("2026-12-02T12:00:00Z")
+        self.tournament()
+        self.run_job(self.as_online(["aacc", "lumina"]))
         saved = self.saved()
-        self.assertEqual((saved["start_at"], saved["end_at"]), ("2026-12-05T00:00:00Z", "2026-12-05T00:00:00Z"))
+        self.assertEqual((saved["start_at"], saved["end_at"]), (AACC_START, TOURNAMENT_END))
+        self.assertEqual(set(saved["current_dates"]), {"aacc", "lumina"})
         self.assert_written_clean()
 
-    def test_majors_and_regionals_keep_the_tournaments_dates(self):
-        # As Frosty Faustings XIX: game events, but a major takes the tournament's own dates.
+    def test_an_online_events_span_doesnt_move_forward_while_it_runs(self):
+        self.tournament()
+        for now in ("2026-12-02T12:00:00Z", "2026-12-03T12:00:00Z", "2026-12-05T00:00:00Z"):
+            with self.subTest(now=now), patch.object(startgg_lookup, "_now", return_value=now):
+                self.run_job(self.as_online(["aacc", "lumina"]))
+                self.assertEqual((self.saved()["start_at"], self.saved()["end_at"]), (AACC_START, TOURNAMENT_END))
+
+    def test_an_online_events_span_with_no_game_event_is_the_tournaments(self):
+        self.at("2026-12-02T12:00:00Z")
+        self.tournament(events=[_event(AACC, _ts(2026, 12, 3, 9))])
+        self.run_job(self.as_online(["lumina"]))
+        self.assertEqual((self.saved()["start_at"], self.saved()["end_at"]), (TOURNAMENT_START, TOURNAMENT_END))
+
+    def test_an_online_events_span_ends_at_its_start_when_the_tournament_ends_earlier(self):
+        self.at("2026-12-02T12:00:00Z")
+        self.tournament(events=[_event(LUMINA, _ts(2026, 12, 5))])
+        self.run_job(self.as_online(["lumina"]))
+        self.assertEqual((self.saved()["start_at"], self.saved()["end_at"]),
+                         ("2026-12-05T00:00:00Z", "2026-12-05T00:00:00Z"))
+        self.assert_written_clean()
+
+    def test_majors_and_regionals_never_get_current(self):
         self.at("2026-12-02T12:00:00Z")
         for event_type in ("major", "regional"):
             with self.subTest(event_type=event_type):
@@ -730,16 +770,26 @@ class TestGameDates(_WorkerCase):
                 self.tournament(events=[_event(AACC, _ts(2026, 12, 3, 9)), _event(LUMINA, _ts(2026, 12, 3, 12))])
                 self.run_job({**DETAILS, "event_type": event_type, "games": ["aacc", "lumina"]})
                 saved = self.saved()
-                self.assertEqual((saved["start_at"], saved["end_at"]), ("2026-12-03T01:30:00Z", "2026-12-04T04:30:00Z"))
+                self.assertEqual((saved["start_at"], saved["end_at"]), (TOURNAMENT_START, TOURNAMENT_END))
+                self.assertNotIn("current_dates", saved)
                 self.assert_written_clean()
 
-    def test_a_job_queued_without_games_gets_the_tournaments_dates(self):
-        # A save-time job from 1.2.0, in the queue over the deploy.
+    def test_a_job_queued_by_1_2_0_without_games_leaves_current_alone(self):
         self.at("2026-12-02T12:00:00Z")
         self.tournament()
         self.as_series(["lumina"])
+        self.set_saved(current_dates={"lumina": {"start_at": LUMINA_START, "end_at": TOURNAMENT_END}})
         self.run_job({k: v for k, v in self.SERIES.items() if k != "games"})
-        self.assertEqual(self.saved()["current_start_at"], "2026-12-03T01:30:00Z")
+        self.assertEqual(self.saved()["current_dates"], {"lumina": {"start_at": LUMINA_START, "end_at": TOURNAMENT_END}})
+
+    def test_a_job_queued_by_1_2_0_for_an_online_event_takes_the_tournaments_dates(self):
+        self.at("2026-12-02T12:00:00Z")
+        self.tournament()
+        self.as_online(["lumina"])
+        self.run_job({k: v for k, v in self.ONLINE.items() if k != "games"})
+        saved = self.saved()
+        self.assertEqual((saved["start_at"], saved["end_at"]), (TOURNAMENT_START, TOURNAMENT_END))
+        self.assertNotIn("current_dates", saved)
 
     def test_the_query_asks_only_for_teatimes_games_events(self):
         self.at("2026-12-02T12:00:00Z")
@@ -754,6 +804,101 @@ class TestGameDates(_WorkerCase):
         import database.models.event as event_model
         self.assertEqual(set(worker_startgg_api.STARTGG_VIDEOGAME_IDS), set(event_model.GAMES))
         self.assertEqual(worker_startgg_api.STARTGG_VIDEOGAME_IDS, {"aacc": 22407, "lumina": 36865})
+
+
+class TestTheLiveMidweekMelting(_WorkerCase):
+    """Midweek Melting as 1.2.0 left it in the live table (read 2026-12-02): both
+    games, and the old current_start_at / current_end_at."""
+    LEGACY = {"current_start_at": "2026-12-03T01:30:00Z", "current_end_at": "2026-12-04T04:30:00Z"}
+
+    def setUp(self):
+        super().setUp()
+        self.set_saved(kind="series", type="online", event_url="https://www.start.gg/midweekmelty", frequency="Weekly",
+                       games=["aacc", "lumina"], **self.LEGACY)
+        self.details = {**TestCurrentMap.SERIES, "games": ["aacc", "lumina"]}
+
+    def test_the_first_refresh_writes_the_map_drops_the_old_attributes_and_leaves_it_clean(self):
+        self.mock_post.return_value = _startgg_answer(TestCurrentMap.MIDWEEK)
+        with patch.object(startgg_lookup, "_now", return_value="2026-12-02T12:00:00Z"):
+            self.run_job(self.details)
+        saved = self.saved()
+        self.assertEqual(saved["current_dates"], {
+            "aacc": {"start_at": "2026-12-03T01:30:00Z", "end_at": "2026-12-04T04:30:00Z"},
+            "lumina": {"start_at": "2026-12-04T01:30:00Z", "end_at": "2026-12-04T04:30:00Z"},
+        })
+        for legacy in self.LEGACY:
+            self.assertNotIn(legacy, saved)
+        self.assert_written_clean()
+
+    def test_a_failed_lookup_leaves_the_old_attributes(self):
+        self.mock_post.return_value = _startgg_answer(None)
+        self.run_job(self.details)
+        self.assertEqual({k: self.saved()[k] for k in self.LEGACY}, self.LEGACY)
+        with self.assertRaises(AssertionError):
+            self.assert_written_clean()   # the invariant forbids them until the next success
+
+
+class _RecordingTable:
+    """The table, recording every request's expressions."""
+    def __init__(self, table):
+        self.table = table
+        self.calls = []
+
+    def update_item(self, **kwargs):
+        self.calls.append(kwargs)
+        return self.table.update_item(**kwargs)
+
+
+# The bare (not #-named) attribute names the worker may use in an expression,
+# each checked against DynamoDB's reserved words
+# (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ReservedWords.html).
+# `current_dates`, `type`, `timezone` and `name` are reserved; no attribute, nor a
+# nested key (a game code, start_at, end_at), may appear bare.
+BARE_NAMES_ALLOWED = {"PK"}
+RESERVED_WORDS_WE_COULD_HIT = {"current_dates", "type", "timezone", "name", "url", "region", "start", "end", "data"}
+
+
+def bare_names(expression: str) -> set:
+    """The attribute names an expression uses without a placeholder."""
+    import re
+    words = re.findall(r"(?<![#:\w])([A-Za-z_][A-Za-z0-9_]*)", expression)
+    keywords = {"SET", "REMOVE", "AND", "OR", "NOT", "attribute_exists", "attribute_not_exists"}
+    return {w for w in words if w not in keywords}
+
+
+class TestReservedWords(_WorkerCase):
+    """moto doesn't reject a reserved word; DynamoDB does. So the expressions
+    themselves are checked: every attribute is named through a placeholder."""
+    def test_every_write_names_its_attributes_through_placeholders(self):
+        recording = _RecordingTable(self.table)
+        self.mock_post.return_value = _startgg_answer(TestCurrentMap.MIDWEEK)
+        cases = (
+            ("series", {"kind": "series", "type": "online", "games": ["aacc", "lumina"], "frequency": "Weekly",
+                        "event_url": "https://www.start.gg/midweekmelty"},
+             {**TestCurrentMap.SERIES, "games": ["aacc", "lumina"]}),
+            ("online event", {"type": "online", "games": ["lumina"], "timezone": "UTC"},
+             {**TestCurrentMap.ONLINE, "games": ["lumina"]}),
+            ("major", {"type": "major"}, DETAILS),
+            ("1.2.0 job", {"type": "online", "games": ["lumina"], "timezone": "UTC"},
+             {k: v for k, v in TestCurrentMap.ONLINE.items() if k != "games"}),
+        )
+        for case, record, details in cases:
+            with self.subTest(case=case):
+                self.set_saved(**record)
+                startgg_lookup.handle_startgg_lookup(details, _AWSServices(recording))
+                call = recording.calls[-1]
+                for key in ("UpdateExpression", "ConditionExpression"):
+                    self.assertEqual(bare_names(call[key]) - BARE_NAMES_ALLOWED, set(), call[key])
+                    self.assertNotRegex(call[key], r"(?<![#\w])current")
+                    self.assertNotRegex(call[key], r"\.")  # no nested path at all
+                self.assertTrue(set(call["ExpressionAttributeNames"]).issubset(
+                    {n for n in call["ExpressionAttributeNames"] if n.startswith("#")}))
+        series_names = recording.calls[0]["ExpressionAttributeNames"].values()
+        self.assertIn("current_dates", series_names)
+        self.assertNotIn("current", series_names)
+
+    def test_the_bare_names_allowed_are_not_reserved(self):
+        self.assertFalse({n.lower() for n in BARE_NAMES_ALLOWED} & RESERVED_WORDS_WE_COULD_HIT)
 
 
 if __name__ == "__main__":

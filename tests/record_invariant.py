@@ -1,4 +1,4 @@
-"""The record invariant (docs/events-design.md, section 2.7): what every record
+"""The record invariant (docs/events-design.md, "The record invariant"): what every record
 the bot or its worker writes carries. Shared by the bot's and the worker's
 tests; a test may import from src/ (only the jobs themselves can't)."""
 import re
@@ -42,17 +42,28 @@ def assert_clean(test: unittest.TestCase, item: dict):
         if "start_at" in item:
             test.assertRegex(item["start_at"], UTC_TIME)
             test.assertGreaterEqual(item["end_at"], item["start_at"])
-    # What only start.gg writes: a series' current edition's start, and when
-    # start.gg was last read; neither without a start.gg link. A series has no
-    # current end (removed in 1.2.1).
-    test.assertNotIn("current_end_at", item)
-    if "current_start_at" in item:
-        test.assertEqual(pair[0], "series")
-        test.assertRegex(item["current_start_at"], UTC_TIME)
+    # What only start.gg writes: an online record's `current_dates` map, and when
+    # start.gg was last read; neither without a start.gg link. 1.2.0's
+    # current_start_at / current_end_at (and a bare `current_dates`) are never allowed (the one live record
+    # that had them loses them on its first refresh or save).
+    for legacy in ("current_start_at", "current_end_at", "current"):
+        test.assertNotIn(legacy, item)
+    if "current_dates" in item:
+        test.assertEqual(pair[1], "online", "only an online record has current_dates")
+        current_dates = item["current_dates"]
+        test.assertIsInstance(current_dates, dict)
+        test.assertEqual(set(current_dates), set(item["games"]))
+        for entry in current_dates.values():
+            test.assertEqual(set(entry), {"start_at", "end_at"})
+            test.assertRegex(entry["start_at"], UTC_TIME)
+            test.assertRegex(entry["end_at"], UTC_TIME)
+            test.assertGreaterEqual(entry["end_at"], entry["start_at"])
+        if pair[0] == "standalone":
+            test.assertIn("start_at", item)
     if "synced_at" in item:
         test.assertRegex(item["synced_at"], UTC_TIME)
     if not event_helper.has_startgg_link(item.get("event_url")):
-        for key in ("current_start_at", "synced_at"):
+        for key in ("current_dates", "synced_at"):
             test.assertNotIn(key, item)
     if pair == ("standalone", "online"):
         test.assertNotIn("community_url", item)

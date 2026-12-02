@@ -41,7 +41,7 @@ class TestInfra(unittest.TestCase):
         self.assertRegex(output, r"value\s*=\s*aws_dynamodb_table\.bot_table\.stream_arn")
 
     def test_no_stream_consumer_is_created_here(self):
-        # Teatime owns no consumer (docs/events-design.md, section 2.8).
+        # Teatime owns no consumer (docs/events-design.md, "The stream").
         uses = [tf.name for tf in sorted(INFRA.glob("*.tf"))
                 for _ in re.finditer(r"\.stream_arn\b", tf.read_text(encoding="utf-8"))]
         self.assertEqual(uses, ["outputs.tf"])

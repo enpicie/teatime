@@ -1,5 +1,5 @@
 """The series and event commands, their forms and their buttons
-(docs/events-design.md, section 3).
+(docs/events-design.md, "The bot").
 
 Each handler is the same short flow: the role check, the ownership check where
 an event is named, the input rules, then one DynamoDB read or write. Any event
@@ -9,7 +9,7 @@ dates and images, a series its images only.
 
 A record's name, game, region, kind and type are fixed when it is added; its
 organizer is the person who added it. A new form's id carries what the
-command decided; an edit form's id names the record (section 3.4). Nothing is
+command decided; an edit form's id names the record ("From command to form"). Nothing is
 written before a form opens.
 """
 from datetime import datetime, timezone
@@ -88,7 +88,7 @@ def _reply_after_save(event: DiscordEvent, aws_services: AWSServices, saved: Eve
         # dates for a standalone event, images only for a series.
         "kind": saved.kind,
         "event_type": saved.event_type,
-        # An online record's dates follow the start.gg events for its games.
+        # An online record's `current_dates` has one entry per game.
         "games": saved.games,
         "event_url": saved.event_url,
         "slug": event_helper.startgg_slug(saved.event_url),
@@ -226,7 +226,7 @@ def _save_edit(config: BotConfig, event: DiscordEvent, aws_services: AWSServices
                kind: str, event_type: str) -> ResponseMessage:
     """Saves an edit form. The record must still be complete and still of
     the kind and type the form was opened for. The organizer's id never
-    changes; their name is refreshed when the owner saves (section 2.4)."""
+    changes; their name is refreshed when the owner saves ("Fields")."""
     saved = _get_modifiable_event_or_fail(config, event, owner_id, event_id, aws_services)
     if isinstance(saved, ResponseMessage):
         return saved
@@ -239,7 +239,7 @@ def _save_edit(config: BotConfig, event: DiscordEvent, aws_services: AWSServices
     if saved.event_url != previous_link:
         # What start.gg said about the old link is gone with it.
         saved.icon_url = saved.banner_url = saved.synced_at = None
-        saved.current_start_at = None
+        saved.current_dates = None
         # A major's or regional's dates are its old tournament's until the lookup.
         if saved.kind == event_model.STANDALONE and saved.event_type != event_model.ONLINE:
             saved.start_at = saved.end_at = None

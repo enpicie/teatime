@@ -1,5 +1,5 @@
 """The rules every save goes through, and the text and payloads the series and
-event commands reply with (docs/events-design.md, sections 2 and 3)."""
+event commands reply with (docs/events-design.md, "The data" and "The bot")."""
 import re
 import secrets
 import string
@@ -43,7 +43,7 @@ EVENT_TYPES = {
     event_model.REGIONAL: EventType("Regional", "r"),
 }
 
-# How replies and pick lists name each kind and type (section 2.2).
+# How replies and pick lists name each kind and type ("Kinds and types").
 TYPE_LABELS = {
     (event_model.SERIES, event_model.ONLINE): "Online series",
     (event_model.STANDALONE, event_model.ONLINE): "Online event",
@@ -61,16 +61,17 @@ class GameChoice:
     code: str
 
 
-# The `game` option's choices (section 2.3). "Both" is never stored as such.
+# The `game` option's choices ("Games"). "Both" is never stored as such.
 GAME_CHOICES = {
     "aacc": GameChoice("Actress Again Current Code", (event_model.AACC,), "a"),
     "lumina": GameChoice("Type Lumina", (event_model.LUMINA,), "l"),
     "both": GameChoice("Both", event_model.GAMES, "b"),
 }
 # How replies and pick lists name each stored game code.
+# MIRROR: jobs/deferred_worker/startgg_lookup.py GAME_LABELS — keep in sync.
 GAME_LABELS = {event_model.AACC: "AACC", event_model.LUMINA: "Type Lumina"}
 
-# The Time zone field's choices on an online event's form (section 2.5):
+# The Time zone field's choices on an online event's form ("Dates and time zones"):
 # IANA name -> label. An online event stores the one chosen.
 TIMEZONES = {
     "America/Los_Angeles": "US Pacific",
@@ -206,7 +207,7 @@ def is_online_event(event: Event) -> bool:
 
 def is_complete(event: Event) -> bool:
     """Whether a stored record carries what every record the bot writes
-    carries (section 2.7): a kind and type pair, games, a region, its
+    carries ("The record invariant"): a kind and type pair, games, a region, its
     organizer and, on an online event, the zone its dates were typed in. One
     that doesn't (saved before release 1 and not migrated, or edited by hand)
     can be removed through the bot but not edited."""
@@ -242,7 +243,7 @@ def check_name(value: Optional[str]) -> str:
     return name
 
 def organizer_of(discord_user_id: str, display_name: Optional[str]) -> Tuple[str, str]:
-    """The organizer a record stores: the person saving it (section 2.4).
+    """The organizer a record stores: the person saving it ("Fields").
     Their id must be a Discord user id; their name is plain text, cut to its
     cap, and never empty."""
     if not isinstance(discord_user_id, str) or not _DISCORD_ID_PATTERN.match(discord_user_id):
@@ -319,7 +320,7 @@ def normalize_event_url(link: Optional[str]) -> Optional[str]:
     return STARTGG_SHORT_URL.format(short_name=short_name) if short_name else link
 
 def check_text_fields(typed: Dict[str, str], kind: str, event_type: str) -> Tuple[dict, List[str]]:
-    """Checks a form's text fields for this kind and type (section 3.3).
+    """Checks a form's text fields for this kind and type ("Forms").
     Returns (attributes to save, notes about dropped links). A missing
     required field or one over its cap raises: Discord enforces both in the
     form, so only an edited request gets here. An online event has no
@@ -387,7 +388,7 @@ def format_local_time(utc_iso: Optional[str], zone: str) -> str:
 def check_dates(typed: Dict[str, str], zone: str, startgg_link: bool,
                 now: Optional[datetime] = None) -> Tuple[Optional[str], Optional[str], List[str]]:
     """(start_at, end_at, notes) from an online event's Starts and Ends, read
-    in `zone`, the Time zone chosen (section 3.7). A bad date never refuses
+    in `zone`, the Time zone chosen ("Replies for every bad path"). A bad date never refuses
     the save: it is left out and the notes say why. With a start.gg link the
     lookup supplies the dates, so no dates is no problem."""
     starts, ends = clean_text(typed.get(STARTS)), clean_text(typed.get(ENDS))
@@ -448,7 +449,7 @@ def _utf16_length(value: str) -> int:
 def _fitting(custom_id: str) -> str:
     """A new form's id, carrying the name last. Refused when Discord might
     count it past its 100: how it counts non-ASCII isn't documented, so this
-    counts UTF-16 units, the most of the likely ways (section 3.4)."""
+    counts UTF-16 units, the most of the likely ways ("From command to form")."""
     if _utf16_length(custom_id) > CUSTOM_ID_MAX:
         raise EventInputError(bot_messages.NAME_TOO_LONG_FOR_FORM)
     return custom_id
@@ -511,7 +512,7 @@ def read_edit_event(custom_id: str) -> Tuple[str, str, str]:
 # Forms                                  #
 ##########################################
 def build_series_form(custom_id: str, event: Optional[Event] = None) -> ModalResponse:
-    """The online series form (section 3.3); pre-filled from `event` when editing."""
+    """The online series form ("Forms"); pre-filled from `event` when editing."""
     def value(key):
         return getattr(event, key) if event else None
 
@@ -525,7 +526,7 @@ def build_series_form(custom_id: str, event: Optional[Event] = None) -> ModalRes
     return ModalResponse(custom_id=custom_id, title=f"{'Edit' if event else 'New'} online series", fields=fields)
 
 def build_event_form(custom_id: str, event_type: str, region: str, event: Optional[Event] = None) -> ModalResponse:
-    """The form for an online event, major or regional (section 3.3);
+    """The form for an online event, major or regional ("Forms");
     pre-filled from `event` when editing. An online event's Time zone field
     opens on its stored zone (the region's when it is added), and its dates
     show in that zone."""

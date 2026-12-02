@@ -1,7 +1,7 @@
-"""The scheduled start.gg refresh (docs/events-design.md, section 3.8): an
+"""The scheduled start.gg refresh (docs/events-design.md, "The weekly refresh"): an
 EventBridge rule runs `handler` once a week. It scans every record and runs
 refresh_event on each one that the bot could have written (the record
-invariant, section 2.7) and whose link is a start.gg tournament or short link:
+invariant, "The record invariant") and whose link is a start.gg tournament or short link:
 every series, and every standalone event that hasn't ended. No Discord reply.
 
 It is paced under start.gg's limit, never stops for one record, and logs one

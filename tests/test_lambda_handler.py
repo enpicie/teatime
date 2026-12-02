@@ -101,7 +101,7 @@ class TestLambdaHandlerRouting(unittest.TestCase):
         self.assertTrue(response["data"]["content"])
 
     def test_a_command_still_registered_at_discord_but_removed_here_says_so(self):
-        # Registration never deletes a command (docs/events-design.md, section 6): /event-list stays
+        # Registration never deletes a command (docs/events-design.md, "Operations"): /event-list stays
         # at Discord until deleted by hand, and answers this until then.
         body = {"type": 2, "data": {"name": "event-list", "options": []}, "member": {"user": {"id": "1"}}}
         response = lambda_handler.lambda_handler(_make_event(body), Mock())

@@ -6,7 +6,7 @@ import bot
 import constants
 from enums import DiscordCallbackType
 
-# The text proposed in docs/events-design.md, section 3.2; Noah approves wording on sight before release.
+# The text proposed in docs/events-design.md, "Commands"; Noah approves wording on sight before release.
 APPROVED = (
     "**Teatime** keeps Melty Blood events (Actress Again Current Code and Type Lumina) for event pages.\n"
     "\n"

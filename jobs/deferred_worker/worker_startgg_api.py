@@ -24,7 +24,7 @@ logger = logging.getLogger()
 STARTGG_API_URL = "https://api.start.gg/gql/alpha"
 
 # A short link (www.start.gg/<name>) is looked up in two ways, in order
-# (docs/events-design.md, section 3.8): tournament(slug:) with the short name,
+# (docs/events-design.md, "Resolving a short link"): tournament(slug:) with the short name,
 # whose answer counts only when its shortSlug is that name (ignoring case: the
 # API does), since the API may match a different tournament's full slug; then
 # start.gg's website redirect to /tournament/<slug>/details, read without
@@ -43,7 +43,7 @@ _STARTGG_SHORT_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,99}$")
 # Tournament.images(type: String): [Image], Image { url: String, type: String }
 # (https://developer.start.gg/reference/tournament.doc.html, image.doc.html).
 # start.gg's videogame id for each of Teatime's game codes (docs/events-design.md,
-# section 3.8). These are start.gg's ids: another platform would need its own map.
+# "Games and the pick"). These are start.gg's ids: another platform would need its own map.
 # The names start.gg gives them: 22407 "Melty Blood Actress Again Current Code",
 # 36865 "Melty Blood: Type Lumina" (read 2026-12-02).
 # MIRROR: src/database/models/event.py GAMES — keep in sync (every code has an id).
