@@ -93,8 +93,8 @@ PYTHONPATH=src python scripts/list_commands.py
 
 Registration creates and updates commands, but it never deletes them: each
 command is POSTed on its own, which Discord treats as an upsert by name. If you
-rename or remove a command, delete the old one through Discord's API (after
-release 1, `/event-list`).
+rename or remove a command, delete the old one through Discord's API
+(`DELETE /applications/{application id}/commands/{command id}`).
 Global commands can take a while to appear in the Discord client.
 
 ## How commands work
@@ -161,7 +161,7 @@ series form asks for Frequency, Event link, Description and Community link; the
 online event form for Event link, Starts, Ends, Time zone (a dropdown) and
 Description; the major and regional form for Event link (a start.gg tournament),
 Description and Community link. Every rule, form field and reply is in the
-design doc, sections 2 and 3.
+design doc, "The data" and "The bot".
 
 Every event whose link is a start.gg tournament or short link goes through one
 start.gg lookup on every save: the reply says "Saving…" and the
@@ -194,7 +194,7 @@ There's one DynamoDB table (`teatime-data-prod`) with on-demand billing:
 | `ORG#<owner_id>` | `EVENT#<event_id>` | one of that owner's events |
 
 Every field, which kinds and types have it, and example records are in the
-design doc, section 2 ([models/event.py](./src/database/models/event.py) holds
+design doc's "The data" ([models/event.py](./src/database/models/event.py) holds
 them in code). Someone who posts through the bot has `owner_id` =
 `d<discord user id>`. Ownership comes from the key, never an attribute: every
 write touches only records under one owner's `PK`.
@@ -227,12 +227,13 @@ lookup can take longer. So saving an event with a start.gg link is split in two:
 The same refresh also runs on a schedule: an EventBridge rule runs a second
 Lambda from the worker's zip (`startgg_refresh.handler`) on Sundays at 10:00 UTC,
 which re-reads start.gg for every linked series and every standalone event
-that hasn't ended, and stamps `synced_at` (design doc, section 3.8). A series
-gets the start of the edition its link leads to now, as `current_start_at`; a
-series or online event takes the start of the tournament's soonest upcoming
-event for its game(s) (start.gg videogame ids in `STARTGG_VIDEOGAME_IDS`,
-`jobs/deferred_worker/worker_startgg_api.py`). Its Terraform is `terraform/infra/startgg_refresh.tf`, and it
-needs the deploy role to have EventBridge permissions (design doc, section 6).
+that hasn't ended, and stamps `synced_at` (design doc, "The weekly refresh").
+An online record gets `current_dates`, one entry per game: the start of the
+tournament's soonest upcoming event for that game and the tournament's end
+(start.gg videogame ids in `STARTGG_VIDEOGAME_IDS`,
+`jobs/deferred_worker/worker_startgg_api.py`). Its Terraform is
+`terraform/infra/startgg_refresh.tf`, and it needs the deploy role to have
+EventBridge permissions (design doc, "Where it lives").
 
 The edit is authenticated by the interaction's own token, which is valid for
 15 minutes, so the worker doesn't need the bot token. The worker is packaged
