@@ -1,8 +1,10 @@
 # Teatime events — design
 
-Status: **approved to build release 1, 2026-12-01.** Noah: "you can go ahead and build". Release 1
-(sections 2–3 and the stream, 2.8) is built on branch `event-kinds-games`, not yet released. The
-read API (section 4) is designed and **held**. The start.gg sync (Appendix B) is **proposed, not
+Status: **approved to build release 1, 2026-12-01** (Noah: "you can go ahead and build"), **command
+design changed by Noah on 2026-12-02** before release. Release 1 (sections 2–3 and the stream, 2.8)
+is built on branch `event-kinds-games`, not yet released. Noah's priority, 2026-12-02: "making sure
+the command behavior still works well and that the data in the database is clean and populated".
+The read API (section 4) is designed and **held**. The start.gg sync (Appendix B) is **proposed, not
 approved**.
 
 How to read it:
@@ -54,11 +56,10 @@ One kind of record Teatime writes:
 |---|---|---|
 | `ORG#<owner_id>` | `EVENT#<event_id>` | one event |
 
-- `owner_id` is `d<discord user id>`, whoever posted it through the bot. The owner is read from the
+- `owner_id` is `d<discord user id>`, whoever created it through the bot. The owner is read from the
   key, never from an attribute.
-- Every reader reads only `EVENT#` items. Older `SK = PROFILE` items may still be in the table;
-  nothing reads them, and Noah may delete them by hand. Events saved before 1.1.2 may carry
-  `organizer_id` and `host_*`; they are ignored and dropped on the next save.
+- Every reader reads only `EVENT#` items. Attributes from older releases (`organizer_id`, `host_*`)
+  are ignored and dropped on the next save; the live table holds none (read 2026-12-02).
 
 ### 2.2 Kinds and types
 
@@ -104,30 +105,34 @@ Current Code", "Type Lumina", or "Both" and now game is an added field on any ev
 | Field | Series | Online event | Major, Regional | Rule | Source |
 |---|---|---|---|---|---|
 | `event_id` | ✓ | ✓ | ✓ | 6 random lowercase letters and digits | bot |
-| `owner_id` | ✓ | ✓ | ✓ | from the key | bot |
-| `kind`, `type` | `series`, `online` | `standalone`, `online` | `standalone`, `major`/`regional` | 2.2 | typed (command) |
-| `games` | ✓ | ✓ | ✓ | 2.3; required | typed (command) |
-| `region` | ✓ | ✓ | ✓ | `north-america`, `latam-north`, `south-america`, `emea`, `asia`; required | typed (command) |
-| `name` | ✓ | ✓ | ✓ | required, up to 80 | typed (command) |
-| `organizer_discord_id` | required | optional | never | Discord user id, 17–20 digits | typed (user picker) |
-| `organizer_name` | required | with the id | never | display name when saved, up to 80 | from Discord with the pick |
+| `owner_id` | ✓ | ✓ | ✓ | `d` + the creator's Discord id; from the key | bot |
+| `kind`, `type` | `series`, `online` | `standalone`, `online` | `standalone`, `major`/`regional` | 2.2; fixed at creation | the command |
+| `games` | ✓ | ✓ | ✓ | 2.3; fixed at creation | the command |
+| `region` | ✓ | ✓ | ✓ | `north-america`, `latam-north`, `south-america`, `emea`, `asia`; fixed at creation | the command |
+| `name` | ✓ | ✓ | ✓ | 1–80 characters; fixed at creation | the command |
+| `organizer_discord_id` | ✓ | ✓ | ✓ | the creator's Discord id, 17–20 digits; never changes | bot |
+| `organizer_name` | ✓ | ✓ | ✓ | the creator's display name, 1–80; refreshed when the owner saves | bot |
 | `frequency` | required | never | never | free text up to 60 | typed (form) |
-| `start_at` | never (Appendix B proposes it) | needed to be listed | needed to be listed | UTC `2027-02-14T15:00:00Z` | start.gg when the link is a start.gg one and the lookup works, else typed (2.5) |
-| `end_at` | never | when `start_at` is | when `start_at` is | same form, on or after `start_at`; `start_at` when no end is known | the same |
+| `start_at` | never (Appendix B proposes it) | needed to be listed | needed to be listed | UTC `2027-02-14T15:00:00Z` | Online event: start.gg if its link is a start.gg one and the lookup works, else typed (2.5). Major, Regional: start.gg only |
+| `end_at` | never | with `start_at` | with `start_at` | the same form, on or after `start_at`; `start_at` when no end is known | the same |
 | `description` | ✓ | ✓ | ✓ | optional, up to 500, newlines kept | typed (form) |
-| `event_url` | optional | optional | optional | link rule; a start.gg link is cleaned (3.5) | typed (form) |
-| `community_url` | ✓ | ✓ | ✓ | optional, link rule | typed (form) |
+| `event_url` | optional | optional | required; a start.gg tournament or short link to get dates | link rule; a start.gg link is cleaned (3.5) | typed (form) |
+| `community_url` | optional | never | optional | link rule | typed (form) |
 | `icon_url`, `banner_url` | ✓ | ✓ | ✓ | the tournament's first `profile` / `banner` image; image rule | start.gg |
 | `created_at`, `updated_at` | ✓ | ✓ | ✓ | UTC | bot |
 
-**Organizer.** Noah, 2026-12-01, on an Online event: **Optional** — saved and shown when given, no
-refusal when left out. An Online series still requires one; a Major or Regional never has one.
-**Default (amendable):** an Online event's organizer can be replaced on edit but not cleared,
-except by switching the event to Major or Regional.
+**Organizer.** Noah, 2026-12-02: "the organizer stored in the table record for data control can just
+always be the organizer who created the event." **Default (amendable):** the id never changes; the
+name is refreshed from the owner's display name whenever the owner saves an edit, and left alone
+when an admin edits someone else's record.
+
+**Fixed after creation.** **Default (amendable):** `name`, `games`, `region`, `kind` and `type`
+can't be edited (Noah, 2026-12-02, on the edit commands' options: "if the parameters for edit are
+already filled in do we even need them?" … "Yes, drop them"). Changing one means removing the record
+and adding it again, which gives a new `event_id`.
 
 **An Online event may have no start.gg link and no start.gg dates.** Noah, 2026-12-01: "standalone
 online events won't always have a startgg link and thus manual date input would be relevant."
-Readers must not expect either.
 
 **Text rule.** Plain text, never HTML. Control characters are dropped; single-line fields have
 whitespace collapsed. Caps are checked on save.
@@ -135,6 +140,8 @@ whitespace collapsed. Caps are checked on save.
 **Link rule.** `https` only, on `start.gg`, `challonge.com`, `tonamel.com`, `discord.gg`,
 `discord.com`, `discordapp.com` or a subdomain; no spaces, backslash, login or port; at most 200
 characters as typed. The list is `event_helper.LINK_HOSTS`; Noah adds hosts as organizers need them.
+A typed link that breaks the rule is left out with a note, so a Major or Regional can lack
+`event_url` only that way.
 
 **Image rule.** `https` on `images.start.gg` exactly, at most 2000 characters, no login or port;
 anything else counts as no image.
@@ -142,47 +149,48 @@ anything else counts as no image.
 **Reading the table: the contract for sites.** This is the one place it is written; it follows the
 table above.
 
-- Read only items whose `SK` begins with `EVENT#`; ignore every other `SK` (old `PROFILE` items).
-  The owner is the `PK` after `ORG#`. Scan and follow `LastEvaluatedKey`.
-- Valid records have one of the four `kind`/`type` pairs (2.2), a known `region`, a non-empty
-  `games` list (DynamoDB `L` of strings) and a `name`. A record missing `kind` or `games`, or with
-  an invalid pair, is not valid yet (not migrated, or edited by hand): leave it out; don't guess
+- Read only items whose `SK` begins with `EVENT#`; ignore every other `SK`. The owner is the `PK`
+  after `ORG#`. Scan and follow `LastEvaluatedKey`.
+- A valid record carries what 2.7 guarantees: one of the four `kind`/`type` pairs (2.2), a known
+  `region`, a non-empty `games` list (DynamoDB `L` of strings), a `name` and an organizer. A record
+  missing any of them is not valid yet (not migrated, or edited by hand): leave it out; don't guess
   `kind` from `type` or `games` as AACC.
-- Game codes: `aacc`, `lumina`, in that order; a future `twilumina` may appear. Drop codes you
-  don't know; if none remain, leave the record out.
-- Every attribute is a string except `games`. An absent attribute has no value (empty values are
-  not stored). Times are UTC `YYYY-MM-DDTHH:MM:SSZ`; `end_at` equals `start_at` when no end is known.
-- A series has `frequency` and an organizer and no dates. A standalone record without `start_at`
-  has no dates yet. An Online event may have no organizer, no start.gg link and no start.gg dates;
-  a Major or Regional may have no `event_url`.
+- Game codes: `aacc`, `lumina`, in that order; a future `twilumina` may appear. Drop codes you don't
+  know; if none remain, leave the record out.
+- Every attribute is a string except `games`. An absent attribute has no value (empty values are not
+  stored). Times are UTC `YYYY-MM-DDTHH:MM:SSZ`; `end_at` equals `start_at` when no end is known.
+- The organizer is the person who added the record, on every kind and type.
+- A series has `frequency` and no dates. A standalone record without `start_at` has no dates yet. An
+  Online event never has `community_url`, and may have no start.gg link and no start.gg dates. A
+  Major's or Regional's dates come only from start.gg.
 - All text is plain text: render it as text, never HTML. Ignore attributes not in the table,
   including the old `organizer_id`, `host_discord_id`, `host_name`.
-- Changes: the table's stream is `KEYS_ONLY` (2.8): each record carries only the changed item's
-  `PK` and `SK`; rescan on any record. Its ARN is the Terraform output `dynamodb_stream_arn` once
+- Changes: the table's stream is `KEYS_ONLY` (2.8): each record carries only the changed item's `PK`
+  and `SK`; rescan on any record. Its ARN is the Terraform output `dynamodb_stream_arn` once
   deployed. A reader creates its own consumer and IAM.
 
 ### 2.5 Dates and time zones
 
-Kept from earlier: times are stored in UTC and shown in each reader's zone. **One rule for every
-standalone event: a working start.gg link wins, otherwise the dates are typed** (taken at the
-doc's recommendation when Noah said "go ahead and build"; it relaxes "date for majors will always
-be automatically retrieved", 2026-11-30, for events with no start.gg tournament).
+Times are stored in UTC and shown in each reader's zone. **Only an Online event takes typed dates**;
+a Major's or Regional's come from its start.gg tournament (**Default (amendable)**, from Noah's
+2026-12-02 form ruling, which leaves majors and regionals no date fields).
 
-1. A standalone form has **Starts** and **Ends**, typed as `YYYY-MM-DD HH:MM` (24-hour); a `T` in
-   place of the space is accepted. **Default (amendable):** a date alone means 00:00 for Starts and
-   23:59 for Ends.
-2. **The zone** is the command's `timezone` option for that add or edit, else the region's default,
-   and the form names it under each date field. **Default (amendable):** North America
-   `America/New_York`, LATAM North `America/Mexico_City`, South America `America/Sao_Paulo`, EMEA
-   `Europe/Paris`, Asia `Asia/Tokyo`. Converted with `zoneinfo` (`fold=0` in a daylight-saving gap
-   or overlap). Only UTC is stored; the edit form shows stored dates in the zone for that edit, and a
-   re-save converts back from the same zone.
+1. An Online event's form has **Starts** and **Ends**, typed as `YYYY-MM-DD HH:MM` (24-hour); a `T`
+   in place of the space is accepted. **Default (amendable):** a date alone means 00:00 for Starts
+   and 23:59 for Ends.
+2. **Time zone** is a dropdown in the same form (Noah, 2026-12-02: "for online standalone event,
+   we'll change community link to a field for timezone"). It opens on the region's zone, and the
+   dates are read in the zone chosen. **Default (amendable):** North America `America/New_York`,
+   LATAM North `America/Mexico_City`, South America `America/Sao_Paulo`, EMEA `Europe/Paris`, Asia
+   `Asia/Tokyo`. Converted with `zoneinfo` (`fold=0` in a daylight-saving gap or overlap). No zone is
+   stored: the edit form shows the stored dates in the region's zone with that zone selected, and a
+   re-save converts back.
 3. **Ends** is optional; with none, `end_at` is `start_at`.
 4. With a start.gg tournament or short link, the lookup runs on save (3.5) and its dates replace
    typed ones; if it fails, typed dates stay.
 5. A standalone event with no dates is saved; the reply says it won't be listed until it has dates.
 
-**`timezone` choices** (IANA values): US Pacific, US Mountain, US Central, US Eastern, Mexico City,
+**Time zone choices** (IANA values): US Pacific, US Mountain, US Central, US Eastern, Mexico City,
 Bogotá, Lima, Santiago, São Paulo, Buenos Aires, UTC, UK, Central Europe, Eastern Europe, Gulf
 (Dubai), India, Singapore, China, Japan, Korea, Sydney. **Default (amendable).** The bot depends on
 the `tzdata` package (`requirements.txt`), not on the Lambda image's zone files.
@@ -197,17 +205,18 @@ An Online series (organizer, frequency and image values illustrative):
   "owner_id": "d221877940508557313",
   "kind": "series", "type": "online", "games": ["aacc"], "region": "north-america",
   "name": "Midweek Melting",
-  "organizer_discord_id": "123456789012345678", "organizer_name": "Melty NA",
+  "organizer_discord_id": "221877940508557313", "organizer_name": "enpicie",
   "frequency": "Every Wednesday",
   "event_url": "https://www.start.gg/midweekmelty",
+  "community_url": "https://discord.gg/example",
   "icon_url": "https://images.start.gg/images/tournament/1/image-a.png",
   "banner_url": "https://images.start.gg/images/tournament/1/image-b.png",
   "created_at": "2026-12-01T03:12:44Z", "updated_at": "2026-12-01T03:12:44Z"
 }
 ```
 
-An Online event with typed dates (Starts `2027-01-15 19:00`, Ends `2027-01-15 23:00`, US Eastern)
-and no organizer:
+An Online event with typed dates (Starts `2027-01-15 19:00`, Ends `2027-01-15 23:00`, Time zone US
+Eastern):
 
 ```json
 {
@@ -215,24 +224,45 @@ and no organizer:
   "owner_id": "d123456789012345678",
   "kind": "standalone", "type": "online", "games": ["lumina"], "region": "north-america",
   "name": "Lumina Winter Online Cup",
+  "organizer_discord_id": "123456789012345678", "organizer_name": "Lumina NA",
   "start_at": "2027-01-16T00:00:00Z", "end_at": "2027-01-16T04:00:00Z",
   "event_url": "https://challonge.com/lumina-winter-cup",
   "created_at": "2026-12-20T18:02:11Z", "updated_at": "2026-12-20T18:02:11Z"
 }
 ```
 
-A Major from start.gg: `kind: standalone`, `type: major`, `games: ["aacc"]`, `event_url` its
-tournament link, `start_at`/`end_at`/`icon_url`/`banner_url` from start.gg, no organizer fields.
+A Major: `kind: standalone`, `type: major`, `games`, its creator as organizer, `event_url` its
+tournament link, `start_at`/`end_at`/`icon_url`/`banner_url` from start.gg, optional
+`community_url`.
 
 ### 2.7 Rules about the table
 
+**The record invariant.** Every record the bot writes carries `event_id`, `owner_id`, one of the
+four `kind`/`type` pairs, `games` (`["aacc"]`, `["lumina"]` or `["aacc", "lumina"]`), a known
+`region`, a `name` (1–80), `organizer_discord_id` (17–20 digits, equal to `owner_id` without its
+`d`), `organizer_name` (1–80), `created_at` and `updated_at` (UTC), and no empty attribute and no
+legacy one. In addition: a series has `frequency` and no dates; a standalone event has no
+`frequency`, and `start_at` and `end_at` together or neither, `end_at` on or after `start_at`; an
+Online event has no `community_url`; every link passes the link rule. The test suite checks every
+record the bot writes against this after every test (`assert_clean` in
+`tests/commands/event/test_event_commands.py`).
+
+**A record without it** (no `kind`, `games` or organizer: the live records before migration, or a
+hand edit) can't be edited through the bot and can't be stranded:
+
+| Path | What happens |
+|---|---|
+| `/series-edit`, `/event-edit` pick lists | left out |
+| `/series-edit`, `/event-edit` with its ref typed in, **Edit details**, an edit form submitted for it | "That event was saved before series, games and organizers, so I can't edit it…"; nothing changes |
+| `/event-remove` pick list and the Remove button | listed and removable |
+| A start.gg lookup job for it | writes nothing (the worker's guard needs a matching `kind`) |
+
+The bot never writes such a record. Appendix A.1 migrates the three live ones.
+
 - **Ownership comes from the key:** every write touches only one owner's `ORG#` records; admins are
-  the exception (3.1). Naming someone as organizer gives them no rights.
+  the exception (3.1).
 - **Hand fixes** are Noah's and unchecked by the bot; each is a conditional `update-item` on the
   item's current `event_url` and `type`.
-- **A record the rules don't accept** (no or unknown `kind`, `type`, `games` or `region`): the bot
-  lists it and lets its owner or an admin fix it (3.7). **Default (amendable): no fallback** that
-  guesses `kind` from `type` or `games` as AACC.
 - Readers scan the whole table; with a few dozen events that is one page.
 
 ### 2.8 The stream
@@ -260,129 +290,122 @@ A separate bot, not Adomi (Noah, 2026-11-30: "i dont want to bloat adomin").
 Unchanged (`src/utils/permissions_helper.py`). Noah, 2026-11-30: "require the given role", "user
 can only modify events they own/have posted", "i have admin rights to modify anything".
 
-1. **The role.** Every event command, button and form first checks `ORGANIZER_ROLE_ID`. A DM has no
-   roles and is refused.
+1. **The role.** Every command except `/help`, every button and every form first checks
+   `ORGANIZER_ROLE_ID`. A DM has no roles and is refused.
 2. **Ownership.** Edit, remove, **Edit details** and form submits act only on the caller's own
-   events; the pick list shows only those, and each save checks again.
-3. **Admin.** Ids in `ADMIN_DISCORD_IDS` edit and remove every event and pass layer 1 without the
+   records; the pick lists show only those, and each save checks again.
+3. **Admin.** Ids in `ADMIN_DISCORD_IDS` edit and remove every record and pass layer 1 without the
    role.
 
 Both values are public, in `config.env`. Until both hold ids, every command answers that Teatime
-isn't set up. `/help` runs no checks. Every reply is private.
+isn't set up. Every reply is private.
 
-### 3.2 Commands and their options
+### 3.2 Commands
 
-Noah, 2026-12-01: "this means it may be more helpful to move event name parameter to the command
-input parameter directly even if it means mutations are now awkward." Built that way (3.4).
+Noah, 2026-12-02: "we can simplify some of the overhead by having standalone event and series
+commands separate." On editing: "if the parameters for edit are already filled in do we even need
+them? we also don't need event-list command. the site is that" … "Yes, drop them". The set below is
+the one Noah approved on 2026-12-02.
 
-**`/event-add`** (required options first):
+| Command | Options (all required) | Form |
+|---|---|---|
+| `/series-add` | `name` (text, 1–80), `game`, `region` | Online series (3.3) |
+| `/series-edit` | `series` (pick list) | the same, filled in |
+| `/event-add` | `name` (text, 1–80), `type` (Online, Major, Regional), `game`, `region` | by type (3.3) |
+| `/event-edit` | `event` (pick list) | the same, filled in |
+| `/event-remove` | `event` (pick list) | Remove / Cancel buttons |
+| `/help` | none | |
 
-| Option | Kind | Required | Notes |
-|---|---|---|---|
-| `name` | text, 1–80 (`max_length`) | yes | |
-| `type` | choice: Online series, Online event, Major, Regional | yes | sets `kind` and `type`; one option, so an invalid pair can't be picked. **Default (amendable).** |
-| `game` | choice: Actress Again Current Code, Type Lumina, Both | yes | sets `games` |
-| `region` | choice of the five | yes | |
-| `organizer` | user picker | no | required for Online series, optional for Online event, not used for Major and Regional |
-| `timezone` | choice (2.5) | no | the zone for dates in this form |
+- `game` choices: Actress Again Current Code (`aacc`), Type Lumina (`lumina`), Both (`both`).
+  `region` choices: the five regions (2.4), values as stored. `type` values: `online`, `major`,
+  `regional`.
+- **Pick lists** (autocomplete): the caller's records (every record for an admin) whose name contains
+  what was typed, up to 25, labelled `Name (Region, Type label, games)` cut to 100, value
+  `<owner_id>|<event_id>`. `/series-edit` lists series, `/event-edit` standalone events, both only
+  records that satisfy the invariant (2.7); `/event-remove` lists every record.
+- `/event-edit` on a series answers "That's an online series… Edit it with `/series-edit`", and
+  `/series-edit` on an event the reverse.
+- `/event-list` is removed. There are no `organizer` or `timezone` options.
 
-**`/event-edit`**: `event` (required, the pick list) and the same six, optional; any given replaces
-the stored value on Submit. A new `name` renames. **Default (amendable):** `game` is optional on edit.
-
-**`/event-remove event`**, **`/event-list`**: as before; list lines read
-`- Midweek Melting (North America, Online series, AACC): Every Wednesday`.
-
-**`/help`** text (built in; Noah approves wording on sight before any release):
+**`/help`** text (built in; Noah approves wording on sight before release):
 
 ```text
 **Teatime** keeps Melty Blood events (Actress Again Current Code and Type Lumina) for event pages.
 
-`/event-add name type game region [organizer] [timezone]` — Add an event. A form opens for the details. Online series need an organizer.
-`/event-edit event [name] [type] [game] [region] [organizer] [timezone]` — Change one of your events. Its form opens, filled in.
-`/event-remove event` — Remove one of your events.
-`/event-list` — List your events.
+`/series-add name game region` — Add an online series. A form opens for the details.
+`/series-edit series` — Change one of your series. Its form opens, filled in.
+`/event-add name type game region` — Add an online event, major or regional. A form opens for the details.
+`/event-edit event` — Change one of your events. Its form opens, filled in.
+`/event-remove event` — Remove one of your series or events.
 
+A name, game, region or type can't be changed: remove it and add it again.
 Only you can see Teatime's replies.
 ```
-
-**The pick list** (`event`, autocomplete): the caller's events (all for an admin) whose name contains
-what was typed, up to 25, labelled `Name (Region, Type label, games)` cut to 100, value
-`<owner_id>|<event_id>`.
 
 Discord limits relied on: 25 options per command, option names 1–32, descriptions 1–100, choice
 names and values up to 100, string `max_length` up to 6000
 ([Application Commands](https://docs.discord.com/developers/interactions/application-commands)).
 
-### 3.3 The forms, by type
+### 3.3 The forms
 
 A modal holds 1–5 components, title up to 45, and can't be opened from a modal submit
 ([Receiving and Responding](https://docs.discord.com/developers/interactions/receiving-and-responding)).
-Each field is a Label (label up to 45, description up to 100) wrapping a text input whose own
-`custom_id` (1–100) comes back with its value on submit
-([Component Reference](https://docs.discord.com/developers/components/reference), "Text Input
-Interaction Response Structure"). Edits open the same form pre-filled.
+Each field is a Label (label up to 45, description up to 100) wrapping a text input or a String
+Select ([Component Reference](https://docs.discord.com/developers/components/reference): "String
+Selects are available in messages and modals. They must be placed inside an Action Row in messages
+and a Label in modals."). On submit a text input returns its `value`, a String Select its `values`,
+a list of the chosen option values. Edits open the same form filled in.
 
-**Online series** — "New online series" / "Edit online series": Frequency (required, 60; "How often
-this event runs (e.g. First Wed. of the month, Biweekly, etc.)"), Event link (200), Description
-(500, paragraph), Community link (200).
+| Form | Fields (field id) |
+|---|---|
+| Online series ("New online series" / "Edit online series") | Frequency (`frequency`, required, 60; "How often this event runs (e.g. First Wed. of the month, Biweekly, etc.)"), Event link (`event_url`, 200), Description (`description`, 500, paragraph), Community link (`community_url`, 200) |
+| Online event ("New online event" / "Edit online event") | Event link (`event_url`, 200; "A start.gg tournament link fills in the dates for you"), Starts (`starts`, 16; "YYYY-MM-DD HH:MM, 24-hour, in the time zone below. Leave empty with a start.gg link"), Ends (`ends`, 16; "Optional. Same format and time zone"), Time zone (`timezone`, a required single-choice String Select of 2.5's 21 zones, the region's selected), Description (`description`, 500, paragraph) |
+| Major, Regional ("New major" / "New regional", "Edit …") | Event link (`event_url`, required, 200; "Its start.gg tournament, e.g. https://www.start.gg/tournament/frosty-faustings-xix-2027"), Description (`description`, 500, paragraph), Community link (`community_url`, 200) |
 
-**Online event, Major, Regional** — "New online event" / "New major" / "New regional" (and "Edit …"):
+Noah, 2026-12-02: "for online standalone event, we'll change community link to a field for timezone
+since that field is irrelevant for majors and regionals and community link is more relevant for
+series."
 
-| Field | Required (cap) | Under the label |
+### 3.4 What a form's id carries
+
+A modal submit carries only custom_ids and what was entered. A new form's id carries the command's
+choices and, last, the name; an edit form's id names the record. Field ids are the keys in 3.3.
+
+| Form | `custom_id` | Longest |
 |---|---|---|
-| Event link | no (200) | A start.gg tournament link fills in the dates for you |
-| Starts | no (16) | YYYY-MM-DD HH:MM, 24-hour, `<zone label>` time. Leave empty with a start.gg link |
-| Ends | no (16) | Optional. Same format and time zone |
-| Description | no (500, paragraph) | |
-| Community link | no (200) | |
+| New series | `series-new|<region>|<game>|<name>` | 95 |
+| New event | `event-new|<type>|<region>|<game>|<name>` | 96 |
+| Edit series | `series-save|<owner_id>|<event_id>` | 54 |
+| Edit event | `event-save|<owner_id>|<event_id>|<type>` | 55 |
+| Edit details / Remove / Cancel buttons | `event-details|<ref>` / `event-remove|<ref>` / `event-cancel` | 56 / 55 / 12 |
 
-**Changing type on edit** switches the form: series → standalone drops `frequency`; standalone →
-series drops the dates; to Major or Regional drops the organizer; to Online series needs an
-organizer, stored or given.
+- Codes: type `o`/`m`/`r`; region `0`–`4`; game `a`/`l`/`b`. The name is split off at the id's last
+  expected separator, so it may contain `|`. Owner ids are checked to `d` + 17–20 digits, event ids
+  to at most 20 lowercase letters and digits.
+- **Checked again on submit**, as if typed: every code must be one character naming a choice (any
+  other shape is a form from an older release or an edited one: the "form has expired" reply); the
+  name is cleaned, capped at 80 and must not be blank; for an edit, the record must exist, be the
+  caller's (or the caller an admin), satisfy the invariant, and still be of the kind and type the
+  form was opened for.
+- **The name's length in the id.** Discord stores custom_id as UTF-8 (staff comment on
+  [discord-api-docs #6561](https://github.com/discord/discord-api-docs/issues/6561)), but how the 100
+  is counted for non-ASCII text isn't documented. **Default (amendable):** an id over 100 UTF-16
+  units is refused at the command (3.7). Any ASCII name up to 80 fits; a name of emoji alone fits up
+  to 42.
 
-### 3.4 Carrying values from the command to the form
-
-A modal submit carries only custom_ids and typed text; the command's options are gone by then. The
-name doesn't fit in the modal's own 100-character `custom_id` beside the other values (144–230
-characters at full length), so the long values ride in the fields' own custom_ids (option F, taken
-at the doc's recommendation when Noah said "go ahead and build"):
-
-- **Modal id:** `event-new|<type>|<region>|<games>|<zone>|<organizer id>` (at most 39) or
-  `event-save|<owner_id>|<event_id>|<type>|<region>|<games>|<zone>|<organizer id>` (at most 83).
-  Codes: type `s`/`o`/`m`/`r`; region `0`–`4`; games `a`/`l`/`b` (`b` only in transit); zone `00`–`20`,
-  or `--` when the option wasn't given (the region's default applies). The organizer id is empty
-  when none is given. Owner ids are checked to `d` + 17–20 digits, event ids to at most 20 lowercase
-  letters and digits.
-- **Field ids:** the attribute the field fills (`frequency`, `event_url`, `description`,
-  `community_url`), or `starts` / `ends`. The Description and Community link fields (on every form)
-  carry a value after the key: `description|<event name>` (at most 92) and
-  `community_url|<organizer name>` (at most 94). Each field id is split at its **first** `|`, since
-  names may contain one.
-- The **Edit details** button builds the ids from the stored event. Nothing is written before a
-  form opens.
-- **Checked again on submit**, exactly as if typed: the modal id must have the shape above (else
-  the "form has expired" reply, which also answers forms from 1.1.8), codes must map to choices, the
-  organizer id must be 17–20 digits, both names are cleaned, capped at 80 and the event name must not
-  be blank, and
-  ownership is checked against the event ref. A crafted request can save only what its sender could
-  have typed.
-- **Not tested live.** Discord stores custom_id as UTF-8 (staff comment on
-  [discord-api-docs #6561](https://github.com/discord/discord-api-docs/issues/6561)), but how the
-  100 is counted for non-ASCII text isn't documented. **Default (amendable):** a carried value whose
-  field id exceeds 100 UTF-16 units is refused at the command (3.7). So an event name of emoji alone
-  fits up to 44 (`description|` is 12 units, each emoji 2); any ASCII name up to 80 fits. Release 1's first live use
-  saves an event named with accents, Japanese and an emoji and checks it saves exactly as typed. If
-  that fails, the fallback is a short-lived draft record keyed under the caller, carrying every
-  value, with only its id in the form.
-
-Longest custom_ids: new form 39; edit form 83; fields 94 (`community_url|` and an 80-character
-organizer name); **Edit details** 56; **Remove** 55; **Cancel** 12.
+**First live use** (not tested live): add an online event named with accents, Japanese and an
+emoji, choose a Time zone other than the one it opens on, and check the record saves the name
+exactly as typed and the dates in the chosen zone. If the name check fails, the fallback is a
+short-lived draft record keyed under the caller, with only its id in the form; if the select
+doesn't come back, the fallback is a text field accepting the zone names in 2.5.
 
 ### 3.5 Saving and the start.gg lookup
 
-On Submit: layer 1; read the carried values; for an edit, layers 2–3 against the named event, which
-must still exist; check every value (3.7); clean a start.gg link; write (a new event only if its key
-is unused, an edit only if the item still exists; a changed link clears the images); reply.
+On Submit: layer 1; read the id (3.4); for an edit, layers 2–3 and the checks in 3.4; check every
+field (3.7); clean a start.gg link; write (a new record only if its key is unused, an edit only if
+the item still exists); reply. On a new record the organizer is the caller. On an edit, a changed
+link clears the images, and on a Major or Regional also the dates, which belong to the old
+tournament.
 
 **Cleaning a start.gg link** (Noah, 2026-11-30: "if the `/details` is at the end, we can auto trim
 that out silently"): a tournament link becomes `https://www.start.gg/tournament/<slug>`; a short
@@ -390,31 +413,24 @@ link (`start.gg/<name>`, with or without `/details`) becomes `https://www.start.
 start.gg pages are kept as typed and get no lookup.
 
 **The lookup.** Noah, 2026-12-01: "anything with link should get that data ... there should be one
-handling process for startgg link". Every save of an event with a start.gg tournament or short link
+handling process for startgg link". Every save of a record with a start.gg tournament or short link
 replies "Saving… checking start.gg." and hands the lookup to the deferred worker. One GraphQL query
 reads `startAt`, `endAt` and `images { url type }`
 ([start.gg Tournament](https://developer.start.gg/reference/tournament.doc.html)); a short link is
-first resolved through start.gg's website redirect. Then one update, only if the event still exists
+first resolved through start.gg's website redirect. Then one update, only if the record still exists
 with the same link, `kind` and `type`: a standalone event gets `start_at`/`end_at` (replacing typed
-ones) and every event its images (removing any the tournament lacks); a short link on a standalone
+ones) and every record its images (removing any the tournament lacks); a short link on a standalone
 event is replaced by the tournament's own link (Appendix B proposes stopping this). A failed lookup
-writes nothing. A job without `kind` (queued by 1.1.8) writes nothing and answers as for a changed
-event. The token lives in Secrets Manager (`teatime-startgg-api-token-prod`).
+writes nothing. The token lives in Secrets Manager (`teatime-startgg-api-token-prod`).
 
-**Replies after a save.** `Saved: <name> (<region>, <type label>, <games>)`, the organizer line when
-there is one, then frequency or dates as Discord timestamps (`<t:UNIX:f>`), then notes, with an
-**Edit details** button. There is no link to any site (the "It's on the events page" line is
-removed, at the doc's recommendation).
+**Replies after a save.** `Saved: <name> (<region>, <type label>, <games>)`, then
+`Organized by <organizer name>`, then frequency or dates as Discord timestamps (`<t:UNIX:f>`), then
+notes, with an **Edit details** button.
 
-### 3.6 Editing, removing, listing
+### 3.6 Removing
 
-- `/event-edit event:<pick>` with any options opens the pre-filled form for the resulting type. An
-  online event keeps its organizer when `organizer` is left out.
-- **Edit details** opens the pre-filled form as stored.
-- `/event-remove` asks "Remove <name>?" with Remove and Cancel; Remove deletes only if the item still
-  exists.
-- `/event-list` lists the caller's own events by name, cut at 2000 characters.
-- Command deletion stays manual.
+`/event-remove` asks "Remove <name>?" with Remove and Cancel; Remove deletes only if the item still
+exists. Command deletion at Discord stays manual (section 6).
 
 ### 3.7 Replies for every bad path
 
@@ -426,30 +442,29 @@ sight; the behaviour is the default.
 | Teatime's config is missing | "Teatime isn't set up yet…" |
 | No organizer role, or a DM | the organizer-role refusal |
 | `name` blank after cleaning | "The event name can't be blank, so I changed nothing."; nothing opens |
-| A carried name too long for its field id (3.4) | "That name is too long for Discord's form once its special characters are counted, so I changed nothing. Shorten it."; nothing opens |
-| `type`, `game`, `region` or `timezone` not a choice (an edited request) | "Pick a <option> from the list, so I changed nothing."; nothing opens |
-| An organizer id that isn't 17–20 digits (an edited request) | "Pick the organizer from the list of server members."; nothing opens |
-| Online series without an organizer (add, or edit with none stored) | "Online series need an organizer…"; nothing opens |
-| An organizer given for a Major or Regional | not saved; note "I left out the organizer: majors and regionals don't list one." |
-| The picked organizer isn't sent with the request | "Pick the organizer from the list of server members."; nothing opens |
-| `timezone` given for an Online series | saved; note "I didn't use the time zone: online series have no dates." |
-| `timezone` given and the lookup supplies the dates | no note: the zone labelled the form and read any typed dates |
-| An event that's gone or not the caller's | "I couldn't find that event among the ones you can change…" |
-| `/event-edit` or **Edit details** on a stored event with no or unknown `kind`/`type`, `games` or `region`, without the option that fixes it | "This event has no <field> I know, so I changed nothing. Run `/event-edit` with the `<option>` option."; nothing opens |
-| Malformed modal or field ids (an edited request, or a form from 1.1.8 left open over the release) | "That button or form has expired, so I changed nothing. Run the command again." |
-| A required form field missing or over its cap (edited request) | "<Field> is required / is longer than N characters, so I saved nothing." |
+| A name too long for the form's id (3.4) | "That name is too long for Discord's form once its special characters are counted, so I changed nothing. Shorten it."; nothing opens |
+| `type`, `game` or `region` not a choice (an edited request) | "Pick a <option> from the list, so I changed nothing."; nothing opens |
+| A Time zone that isn't a choice, or none (an edited request) | "Pick a time zone from the list, so I changed nothing."; nothing saved |
+| A record that's gone or not the caller's | "I couldn't find that event among the ones you can change…" |
+| A record without the invariant (2.7), by any edit path | "That event was saved before series, games and organizers, so I can't edit it… remove it with `/event-remove`."; nothing changes |
+| `/event-edit` on a series, `/series-edit` on an event | points to the right command; nothing opens |
+| An edit form whose record changed kind or type since it opened (a hand edit) | "That event changed while the form was open, so I saved nothing."; nothing saved |
+| Malformed form id (an edited request, or a form from 1.1.8 left open over the release) | "That button or form has expired, so I changed nothing. Run the command again." |
+| A required field missing or over its cap (an edited request) | "<Field> is required / is longer than N characters, so I saved nothing." |
 | A link that breaks the link rule | saved without it; note naming the link and why |
-| Standalone, no start.gg link, Starts empty | saved without dates; note "No dates: give a start.gg tournament link or a start time. It won't be listed until it has dates." |
-| Starts not in the format, or a date that can't be moved to UTC (year 1 or 9999 at the calendar's edge) | saved without dates; note naming the value and `YYYY-MM-DD HH:MM` |
+| Major or Regional whose link isn't a start.gg tournament or short link (or was left out) | saved without dates; note "No dates: the event link isn't a start.gg tournament… It won't be listed until it has one; use Edit details to change the link." |
+| Online event, no start.gg link, Starts empty | saved without dates; note "No dates: give a start.gg tournament link or a start time. It won't be listed until it has dates." |
+| Starts not in the format, or at the calendar's edge (year 1 or 9999) | saved without dates; note naming the value and `YYYY-MM-DD HH:MM` |
 | Ends not in the format, or at the calendar's edge | saved with `end_at` = `start_at`; note naming the value |
 | Ends without Starts | Ends ignored; note |
 | Ends before Starts | Ends dropped; note |
 | Starts in the past | saved; note "That start time has passed, so pages that hide past events won't show it." |
-| Dates typed and a start.gg link given | saved with typed dates; the lookup replaces them. The final reply notes "Dates come from start.gg for this link." only when start.gg's start or end differs from the ones saved; an edit that re-saves the dates its form showed gets no note |
+| Dates typed and a start.gg link given | saved with typed dates; the lookup replaces them. The final reply notes "Dates come from start.gg for this link." only when start.gg's start or end differs from the ones saved |
 | The lookup can't be queued | saved; note "I couldn't start the start.gg lookup. Use Edit details and save again to retry." |
 | start.gg unreachable, no such tournament, link leads to none, no dates yet, token not set | nothing written by the lookup; reply shows dates kept and the reason |
-| The event changed or was removed during the lookup | "That event was removed, or its link or type changed…"; nothing written |
-| Remove pressed on an event already gone | "I couldn't find that event…" |
+| The record changed or was removed during the lookup | "That event was removed, or its link or type changed…"; nothing written |
+| Remove pressed on a record already gone | "I couldn't find that event…" |
+| `/event-list`, still registered at Discord until deleted by hand (section 6) | the general error |
 
 ## 4. The read API — designed, held
 
@@ -470,7 +485,7 @@ for uptime checks.
   region, at least one known game code, a name, and (series) a frequency or (standalone) a valid
   `start_at`. Text is cut to its cap; links and images follow 2.4's rules (links up to 2000); times
   must be exactly `YYYY-MM-DDTHH:MM:SSZ` and real; `end_at` only if on or after `start_at`;
-  organizer fields only on online events; keys, `owner_id` and timestamps never leave. Cleaning is
+  organizer fields on every record; keys, `owner_id` and timestamps never leave. Cleaning is
   idempotent.
 - **Caching, CORS, throttling — Defaults (amendable):** `cache-control: public, max-age=300`;
   60-second warm-instance cache; CORS `*`; 10 requests/s, burst 20, per route.
@@ -495,23 +510,33 @@ for uptime checks.
 
 Each push + tag needs Noah's OK: a tag deploys prod and registers every command.
 
-### Release 1 — kinds, games, typed dates, name on the command, the stream (built)
+**What a release does at Discord.** `scripts/register_commands.py` POSTs each command in the command
+map to `/applications/{id}/commands`, one by one. Discord treats that POST as an upsert by name
+("Creating a command with the same name as an existing command for your application will overwrite
+the old command", [Application Commands](https://docs.discord.com/developers/interactions/application-commands));
+only a bulk `PUT` replaces the whole set, and the script doesn't use it. So release 1 overwrites
+`/event-add`, `/event-edit`, `/event-remove` and `/help`, creates `/series-add` and `/series-edit`,
+and **leaves `/event-list` registered**. Until Noah deletes it by hand (`DELETE
+/applications/{id}/commands/{command id}`), `/event-list` shows in Discord and answers with the
+general error.
 
-- **Code:** `kind`, `games`; options (3.2), forms (3.3), carried values (3.4), dates (2.5), saving
-  (3.5), every reply in 3.7; pick-list and list labels; the worker's guard on `kind` and `type`
-  (MIRROR copies in sync); owner ids checked to `d` + 17–20 digits; the events-page line and its
-  constant removed; new `/help`.
+### Release 1 — kinds, games, the split commands, the stream (built, not released)
+
+- **Code:** `kind`, `games`; the commands (3.2), forms (3.3), form ids (3.4), dates (2.5), saving
+  (3.5), every reply in 3.7; the organizer as creator; the record invariant (2.7); the worker's guard
+  on `kind` and `type`; owner and organizer ids checked to 17–20 digits; `/event-list` and the
+  events-page line removed; new `/help`.
 - **Dependency:** `tzdata`.
 - **Terraform:** the stream and its output, and `prevent_destroy` (2.8). **Needs Noah's sign-off.**
-- **Docs:** README and CLAUDE.md point at this file; stale comments fixed.
-- **Tests:** every row of 3.7; each type's form; date formats accepted and refused, region default
-  zones, a daylight-saving date, an edit re-saving unchanged dates in another zone; `games` order for
-  each choice; custom_id lengths at their longest; carried values with `|`, accents, Japanese and
-  emoji, and one too long; tampered carried values; admin editing another's event; the worker's
-  guard; the stream settings, `prevent_destroy` and the output in `tests/test_infra.py`.
-- **Command registration:** yes, `/event-add` and `/event-edit` change.
-- **Data:** the migration (Appendix A.1), by hand, right after the deploy.
-- **First live use:** the non-ASCII name check (3.4).
+- **Tests:** every row of 3.7; each form, its fields and the Time zone select; date formats accepted
+  and refused, region zones, a daylight-saving date, a re-save keeping the dates; `games` order for
+  each choice; every longest id; names with `|`, accents, Japanese and emoji, and one too long;
+  tampered and 1.1.8 form ids; organizer refresh by the owner and not by an admin; records without
+  the invariant on every path; the record invariant after every test; the worker's guard; the stream
+  settings, `prevent_destroy` and the output in `tests/test_infra.py`.
+- **Command registration:** yes (above). **Command deletion:** `/event-list`, by hand.
+- **Data:** the migration (Appendix A.1), right after the deploy.
+- **First live use:** the checks in 3.4.
 
 ### Release 2 — the read API: held (section 4)
 
@@ -523,6 +548,10 @@ Each push + tag needs Noah's OK: a tag deploys prod and registers every command.
 2. **Reply and `/help` wording:** approve on sight before release 1 goes out.
 3. **`prevent_destroy` on the table (2.8):** keep (recommended: it turns an accidental replacement
    into a failed plan) or remove.
+4. **Deleting `/event-list` at Discord** after release 1 (section 6).
+
+Closed by the 2026-12-02 rulings: whether an Online event's organizer could be cleared (the
+organizer is now always the creator).
 
 ---
 
@@ -530,16 +559,18 @@ Each push + tag needs Noah's OK: a tag deploys prod and registers every command.
 
 ### A.1 Migration, and its reverse
 
-**Default (amendable): run right after release 1 deploys**, with Noah's AWS login. Until then the
-three live events lack `kind` and `games` and the bot treats them as records to fix (2.7). Read each
-item first (`aws dynamodb get-item`) and put its exact `event_url` into the condition. All three get
-`games: ["aacc"]`. Live data is from the controller's notes, not read by this doc's author.
+The live table was read by the caller on 2026-12-02 (read-only scan): exactly three items, all
+`PK = ORG#d221877940508557313`, no `PROFILE` items, no legacy attributes, none with `kind` or
+`games`; the two offline ones have no organizer.
 
-| Event | SK | `kind` | `type` | `event_url` |
-|---|---|---|---|---|
-| Midweek Melting | `EVENT#1kroo9` | `series` | `online` | `https://www.start.gg/midweekmelty` |
-| Frosty Faustings 2027 | `EVENT#36rlch` | `standalone` | `major` | as read |
-| House Party | `EVENT#1da07i` | `standalone` | `regional` | `https://www.start.gg/tournament/house-party-eight-crazy-fights` |
+**When: right after release 1 deploys (Default (amendable)).** Release 1 never drops fields and
+refuses to edit a record without the invariant (2.7), so the minutes between deploy and migration
+lose nothing. Migrating before the deploy would leave the new fields under 1.1.8, whose edit replaces
+the whole item from the fields it knows (`dynamodb_utils.put_existing_event`, `Event.to_dynamodb`):
+an edit in that window would drop `kind` and `games`, and on the two offline events also the
+organizer, which 1.1.8 never keeps on a major or regional. Run with Noah's AWS login; each command
+is conditioned on the item's current link and type and on `kind` not yet being set, so a repeat or a
+changed item changes nothing.
 
 ```bash
 aws dynamodb update-item --region us-east-2 --table-name teatime-data-prod \
@@ -548,11 +579,26 @@ aws dynamodb update-item --region us-east-2 --table-name teatime-data-prod \
   --condition-expression "event_url = :url AND #type = :type AND attribute_not_exists(#kind)" \
   --expression-attribute-names '{"#kind":"kind","#type":"type"}' \
   --expression-attribute-values '{":kind":{"S":"series"},":games":{"L":[{"S":"aacc"}]},":url":{"S":"https://www.start.gg/midweekmelty"},":type":{"S":"online"}}'
+
+aws dynamodb update-item --region us-east-2 --table-name teatime-data-prod \
+  --key '{"PK":{"S":"ORG#d221877940508557313"},"SK":{"S":"EVENT#36rlch"}}' \
+  --update-expression "SET #kind = :kind, games = :games, organizer_discord_id = :oid, organizer_name = :oname" \
+  --condition-expression "event_url = :url AND #type = :type AND attribute_not_exists(#kind)" \
+  --expression-attribute-names '{"#kind":"kind","#type":"type"}' \
+  --expression-attribute-values '{":kind":{"S":"standalone"},":games":{"L":[{"S":"aacc"}]},":oid":{"S":"221877940508557313"},":oname":{"S":"enpicie"},":url":{"S":"https://www.start.gg/tournament/frosty-faustings-xix-2027"},":type":{"S":"major"}}'
+
+aws dynamodb update-item --region us-east-2 --table-name teatime-data-prod \
+  --key '{"PK":{"S":"ORG#d221877940508557313"},"SK":{"S":"EVENT#1da07i"}}' \
+  --update-expression "SET #kind = :kind, games = :games, organizer_discord_id = :oid, organizer_name = :oname" \
+  --condition-expression "event_url = :url AND #type = :type AND attribute_not_exists(#kind)" \
+  --expression-attribute-names '{"#kind":"kind","#type":"type"}' \
+  --expression-attribute-values '{":kind":{"S":"standalone"},":games":{"L":[{"S":"aacc"}]},":oid":{"S":"221877940508557313"},":oname":{"S":"enpicie"},":url":{"S":"https://www.start.gg/tournament/house-party-eight-crazy-fights"},":type":{"S":"regional"}}'
 ```
 
-The other two: the same with their SK, `kind`, `type` and `event_url` from the table.
+Midweek Melting keeps its organizer (`221877940508557313`, `enpicie`). The first save Noah makes as
+owner refreshes `organizer_name` to his display name in the organizer server.
 
-**Reverse**, per item, conditioned the same way:
+**Reverse**, conditioned the same way (Midweek Melting keeps the organizer it had before):
 
 ```bash
 aws dynamodb update-item --region us-east-2 --table-name teatime-data-prod \
@@ -561,23 +607,36 @@ aws dynamodb update-item --region us-east-2 --table-name teatime-data-prod \
   --condition-expression "event_url = :url AND #type = :type AND attribute_exists(#kind)" \
   --expression-attribute-names '{"#kind":"kind","#type":"type"}' \
   --expression-attribute-values '{":url":{"S":"https://www.start.gg/midweekmelty"},":type":{"S":"online"}}'
+
+aws dynamodb update-item --region us-east-2 --table-name teatime-data-prod \
+  --key '{"PK":{"S":"ORG#d221877940508557313"},"SK":{"S":"EVENT#36rlch"}}' \
+  --update-expression "REMOVE #kind, games, organizer_discord_id, organizer_name" \
+  --condition-expression "event_url = :url AND #type = :type AND attribute_exists(#kind)" \
+  --expression-attribute-names '{"#kind":"kind","#type":"type"}' \
+  --expression-attribute-values '{":url":{"S":"https://www.start.gg/tournament/frosty-faustings-xix-2027"},":type":{"S":"major"}}'
+
+aws dynamodb update-item --region us-east-2 --table-name teatime-data-prod \
+  --key '{"PK":{"S":"ORG#d221877940508557313"},"SK":{"S":"EVENT#1da07i"}}' \
+  --update-expression "REMOVE #kind, games, organizer_discord_id, organizer_name" \
+  --condition-expression "event_url = :url AND #type = :type AND attribute_exists(#kind)" \
+  --expression-attribute-names '{"#kind":"kind","#type":"type"}' \
+  --expression-attribute-values '{":url":{"S":"https://www.start.gg/tournament/house-party-eight-crazy-fights"},":type":{"S":"regional"}}'
 ```
 
 ### A.2 Rolling back release 1
 
-Rolling back deploys 1.1.8 again, which also re-registers its commands. On 1.1.8 an edit replaces
-the whole item from the fields it knows (`dynamodb_utils.put_existing_event`, `Event.to_dynamodb`),
-and 1.1.8 has no Online event. Before rolling back, list every event with its `kind`, `type`, `games`
-and `start_at` (`aws dynamodb scan`). Then:
+Rolling back deploys 1.1.8 again, which re-registers 1.1.8's `/event-add`, `/event-edit`,
+`/event-remove`, `/event-list` and `/help`, and leaves `/series-add` and `/series-edit` registered
+(they then answer with the general error until deleted by hand). On 1.1.8 an edit replaces the whole
+item from the fields it knows, and 1.1.8 has no Online event. Before rolling back, list every record
+with its `kind`, `type`, `games` and `start_at` (`aws dynamodb scan`). Then:
 
-- **An edit on 1.1.8 silently drops `kind` and `games`.** If temporary: make no edits; for one that
-  can't wait, note it and, after rolling forward, re-run A.1 for it with the listed values (the
-  condition applies only to items that lost them) — the listed `games`, not AACC, for a Type Lumina
-  event.
-- **Online events:** 1.1.8's edit form would demand a frequency. Leave them untouched; if permanent,
-  remove them or recreate them as series.
-- **Majors and regionals with typed dates and no link:** 1.1.8's form requires a start.gg link. Leave
-  them; if permanent, add a link or remove them.
+- **An edit on 1.1.8 drops `kind` and `games`, and a major's or regional's organizer.** If temporary:
+  make no edits; for one that can't wait, note it and, after rolling forward, re-run A.1 for it with
+  the listed values (the condition applies only to items that lost them) — the listed `games`, not
+  AACC, for a Type Lumina event.
+- **Online events:** 1.1.8's edit form would demand a frequency and an organizer. Leave them
+  untouched; if permanent, remove them or recreate them as series.
 - **If permanent:** run the reverse for every item that has `kind`.
 
 The stream and `prevent_destroy` are untouched by a code rollback.
@@ -592,8 +651,9 @@ fields and require `frequency` for `online` and `event_url` for majors and regio
 |---|---|
 | Online series | shown as before; `kind` and `games` ignored |
 | Online event | left out (no `frequency`) |
+| Organizer on a major or regional | dropped (the old rules keep it only on `online`) |
 | Major or regional with dates and a link | shown |
-| Major or regional with typed dates and no link | left out |
+| Major or regional whose typed link was refused (no `event_url`) | left out |
 | Type Lumina–only event | shown, since the reader doesn't know `games` |
 
 "Left out" only hides; the last row shows an event to an AACC-only audience. **Default
@@ -633,4 +693,4 @@ data as they need; Teatime is the funnel. **Nothing here is approved or built.**
   attaches it first.
 - **Not verified:** whether start.gg's Cloudflare lets the Lambda's short-link GET through (no short
   link saved from Discord since 1.1.6). Before release 3, Noah saves Midweek Melting once through
-  `/event-edit` and checks the reply.
+  `/series-edit` and checks the reply.

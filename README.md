@@ -65,7 +65,7 @@ Everything Noah configures, in order. Most of it is by hand, once.
    `https://<api-id>.execute-api.us-east-2.amazonaws.com/prod/teatime`. Discord
    pings it when you save, and the bot answers the ping.
 5. **The invite.** Invite the bot to the organizer server (OAuth2 → URL
-   Generator → scopes `bot` + `applications.commands`) and try `/event-list`.
+   Generator → scopes `bot` + `applications.commands`) and try `/help`.
 6. **Registering commands.** Every release registers every command
    automatically, after the deploy. To register by hand instead, run **Register
    Discord Bot Slash Commands** from the Actions tab
@@ -81,7 +81,7 @@ client. [scripts/register_commands.py](./scripts/register_commands.py) reads
 | When | How | What gets registered |
 |---|---|---|
 | Every release (tag push) | Automatic: the Release Pipeline's `register-commands` job runs after deploy | All commands |
-| Any time | Run **Register Discord Bot Slash Commands** from the Actions tab | One command (`event-list`), a prefix (`event` → every `event-*` command), or `all` |
+| Any time | Run **Register Discord Bot Slash Commands** from the Actions tab | One command (`series-add`), a prefix (`event` → every `event-*` command), or `all` |
 
 The script waits 10s between commands to stay under Discord's rate limit.
 
@@ -91,8 +91,10 @@ Run this to list every command name the map defines:
 PYTHONPATH=src python scripts/list_commands.py
 ```
 
-Registration creates and updates commands, but it never deletes them. If you
-rename or remove a command, delete the old one through Discord's API.
+Registration creates and updates commands, but it never deletes them: each
+command is POSTed on its own, which Discord treats as an upsert by name. If you
+rename or remove a command, delete the old one through Discord's API (after
+release 1, `/event-list`).
 Global commands can take a while to appear in the Discord client.
 
 ## How commands work
@@ -145,26 +147,21 @@ Error handling:
 
 | Command | Does |
 |---|---|
-| `/event-add name type game region [organizer] [timezone]` | Opens the form for that type; Submit saves |
-| `/event-edit event [name] [type] [game] [region] [organizer] [timezone]` | Opens the event's form pre-filled; options given are saved on Submit |
-| `/event-remove event` | Asks first, with Remove and Cancel buttons |
-| `/event-list` | The caller's events |
+| `/series-add name game region` | Opens the online series form; Submit saves |
+| `/series-edit series` | Opens the series' form, filled in |
+| `/event-add name type game region` | `type` is Online, Major or Regional; opens that form; Submit saves |
+| `/event-edit event` | Opens the event's form, filled in |
+| `/event-remove event` | Asks first, with Remove and Cancel buttons; any series or event |
 | `/help` | What each command does; answers anyone, with no role check, and changes nothing |
 
-`type` is Online series, Online event, Major or Regional (stored as `kind` and
-`type`); `game` is Actress Again Current Code, Type Lumina or Both (stored as
-the list `games`); `region` is one of five. `organizer` is required for an
-online series, optional for an online event, and never kept for a major or
-regional. `timezone` is the zone for dates typed in the form; without it, the
-region's zone. Every rule, form field and reply is in the design doc, sections
-2 and 3.
-
-The form for an online series asks for Frequency, Event link, Description and
-Community link; for an online event, major or regional, Event link, Starts,
-Ends, Description and Community link. The command's values reach the form's
-Submit inside the form's custom_ids, the name and organizer name in the
-Description and Community link fields' own ids (design doc, section 3.4), so
-nothing is written before a form opens.
+`game` is Actress Again Current Code, Type Lumina or Both (stored as the list
+`games`); `region` is one of five. A record's name, game, region, kind and type
+are fixed when it is added; its organizer is the person who added it. The online
+series form asks for Frequency, Event link, Description and Community link; the
+online event form for Event link, Starts, Ends, Time zone (a dropdown) and
+Description; the major and regional form for Event link (a start.gg tournament),
+Description and Community link. Every rule, form field and reply is in the
+design doc, sections 2 and 3.
 
 Every event whose link is a start.gg tournament or short link goes through one
 start.gg lookup on every save: the reply says "Saving…" and the
@@ -178,10 +175,9 @@ Access, checked on every command, button and form:
    ([Setup](#setup) step 2). Discord sends the caller's roles with each
    interaction, so this needs no bot token. A DM has no roles and is refused.
 2. **Ownership.** Edit, remove and the buttons act only on the caller's own
-   events, and each save checks again. The `event` option lists only those.
-   Naming someone as organizer gives them no rights.
-3. **Admin.** Ids in `ADMIN_DISCORD_IDS` edit and remove any event, see every
-   event in the `event` list, and pass step 1 without the role.
+   records, and each save checks again. The pick lists show only those.
+3. **Admin.** Ids in `ADMIN_DISCORD_IDS` edit and remove any record, see every
+   record in the pick lists, and pass step 1 without the role.
 
 Links must be `https` on the `LINK_HOSTS` list in
 [event_helper.py](./src/commands/event/event_helper.py) (start.gg,
