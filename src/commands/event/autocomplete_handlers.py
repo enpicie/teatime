@@ -24,7 +24,7 @@ def _pick_list(option: str, keep: Callable[[Event], bool]):
     what was typed. Label: name, region, type and games; value:
     "<owner_id>|<event_id>". A caller who fails the role check gets no choices."""
     def autocomplete(event: DiscordEvent, aws_services: AWSServices) -> AutocompleteResponse:
-        config = permissions_helper.verify_organizer_or_fail(event)
+        config = permissions_helper.verify_organizer_or_fail(event, aws_services.dynamodb_table)
         if isinstance(config, ResponseMessage):
             return AutocompleteResponse([])
         table = aws_services.dynamodb_table

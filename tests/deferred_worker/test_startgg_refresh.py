@@ -28,6 +28,10 @@ START_AT, END_AT = "2027-02-14T15:00:00Z", "2027-02-17T05:00:00Z"
 ICON = "https://images.start.gg/images/tournament/1/icon.png"
 
 
+CONFIG_ITEM = {"PK": "CONFIG", "SK": "CONFIG", "organizer_role_id": "1577712795540004914",
+               "admin_discord_ids": ["221877940508557313"]}
+
+
 def _record(event_id, kind, event_type, event_url, **extra):
     """A clean record as the bot writes one (the record invariant)."""
     item = {"PK": f"ORG#d{OWNER}", "SK": f"EVENT#{event_id}", "event_id": event_id, "owner_id": f"d{OWNER}",
@@ -137,6 +141,8 @@ class TestARun(RefreshCase):
         self.table.update_item(Key={"PK": f"ORG#d{OWNER}", "SK": "EVENT#broken"}, UpdateExpression="REMOVE #k",
                                ExpressionAttributeNames={"#k": "kind"})
         self.table.put_item(Item={"PK": f"ORG#d{OWNER}", "SK": "PROFILE", "name": "old profile"})
+        # The bot's config item: not an event, so neither refreshed, skipped nor counted.
+        self.table.put_item(Item=CONFIG_ITEM)
         self.tournaments.update({
             "midweekmelty": _tournament("midweek-melting-50", short_slug="midweekmelty"),  # the API knows its shortSlug
             "melty-weekly-12": _tournament("melty-weekly-12"),
@@ -170,6 +176,12 @@ class TestARun(RefreshCase):
             if item["SK"].startswith("EVENT#") and item["event_id"] != "broken":
                 with self.subTest(event_id=item["event_id"]):
                     record_invariant.assert_clean(self, item)
+
+    def test_the_config_item_is_not_read_counted_or_written(self):
+        counts = self.run_refresh()
+        self.assertEqual(sum(counts.values()), 9)  # the nine EVENT# records, nothing else
+        self.assertEqual(self.table.get_item(Key={"PK": "CONFIG", "SK": "CONFIG"})["Item"], CONFIG_ITEM)
+        self.assertFalse(any("CONFIG" in line for line in self.logs))
 
     def test_it_is_paced_under_start_ggs_limit(self):
         self.run_refresh()

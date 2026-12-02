@@ -31,16 +31,6 @@ on:
         description: Public key for Discord verification (env-specific and used by Terraform)
         required: true
         type: string
-      organizer_role_id:
-        description: Discord id of the organizer role (public; config.env ORGANIZER_ROLE_ID)
-        required: false
-        default: ''
-        type: string
-      admin_discord_ids:
-        description: Admins' Discord user ids, comma-separated (public; config.env ADMIN_DISCORD_IDS)
-        required: false
-        default: ''
-        type: string
       lambda_architecture:
         description: 'Lambda architecture to build layers for (x86_64 or arm64)'
         required: false
@@ -173,5 +163,3 @@ jobs:
             TF_VAR_deferred_worker_lambda_layer_hash_s3_key=${{ steps.build_layer_deferred_worker.outputs.s3_requirements_key }}
             TF_VAR_discord_public_key=${{ inputs.discord_public_key }}
             TF_VAR_startgg_api_key=${{ secrets.STARTGG_API_KEY }}
-            TF_VAR_organizer_role_id=${{ inputs.organizer_role_id }}
-            TF_VAR_admin_discord_ids=${{ inputs.admin_discord_ids }}

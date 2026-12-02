@@ -3,14 +3,17 @@ against a moto-backed table and queue, so dispatch, the access layers and the
 bad-path defaults (docs/events-design.md, "Replies for every bad path") are exercised the way
 Discord would reach them. After every test, every record the bot wrote is
 checked against the record invariant ("The record invariant")."""
-import importlib
+import io
 import json
 import os
 import unittest
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from unittest.mock import patch
 
 import boto3
+from botocore.exceptions import ClientError, EndpointConnectionError
 from moto import mock_aws
 
 os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
@@ -18,7 +21,6 @@ os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
 import bot
 import commands.event.event_commands as event_commands
 import commands.event.event_helper as event_helper
-import constants
 import tests.record_invariant as record_invariant
 import utils.bot_messages as bot_messages
 from enums import DiscordCallbackType
@@ -42,6 +44,7 @@ ONLINE_DETAILS = {"event_url": "https://challonge.com/lumina-cup", "starts": "20
                   "ends": "2027-01-15 23:00", "timezone": "America/New_York", "description": ""}
 MAJOR_DETAILS = {"event_url": f"{MAJOR_LINK}/details", "description": "", "community_url": ""}
 DETAILS = {"online": ONLINE_DETAILS, "major": MAJOR_DETAILS, "regional": MAJOR_DETAILS}
+CONFIG_KEY = {"PK": "CONFIG", "SK": "CONFIG"}
 OLD_PROFILE = {"PK": f"ORG#d{ORGANIZER}", "SK": "PROFILE", "organizer_id": f"d{ORGANIZER}", "name": "melty-na"}
 
 
@@ -128,7 +131,7 @@ class EventTestCase(unittest.TestCase):
         )
         self.queue = boto3.resource("sqs", region_name="us-east-1").create_queue(QueueName="test-queue")
         self.aws = _AWSServices(self.table, self.queue)
-        self.set_config(ROLE_ID, ADMIN)
+        self.set_config(ROLE_ID, [ADMIN])
         self.table.put_item(Item=OLD_PROFILE)
         # Records a test puts by hand, which the invariant doesn't cover.
         self.seeded = set()
@@ -140,12 +143,13 @@ class EventTestCase(unittest.TestCase):
                 with self.subTest(invariant=item["event_id"]):
                     record_invariant.assert_clean(self, item)
 
+    def put_config(self, **attributes):
+        """The config item as someone editing it by hand leaves it."""
+        self.table.put_item(Item={**CONFIG_KEY, **attributes})
+
     def set_config(self, role_id, admin_ids):
-        """The two values the Lambda reads from its environment (config.env)."""
-        for name, value in (("ORGANIZER_ROLE_ID", role_id), ("ADMIN_DISCORD_IDS", admin_ids)):
-            patcher = patch.object(constants, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        """A well-formed config item: the organizer role and the admins."""
+        self.put_config(organizer_role_id=role_id, admin_discord_ids=list(admin_ids))
 
     def run_command(self, name, options, **kwargs):
         return bot.process_bot_command(command(name, options, **kwargs), self.aws)
@@ -642,15 +646,6 @@ class TestMajorAndRegional(EventTestCase):
 
 
 class TestAccess(EventTestCase):
-    def test_missing_or_empty_config_refuses_everyone_including_admins(self):
-        for case, (role_id, admin_ids) in {"both missing": (None, None), "both empty": ("", ""),
-                                           "admins empty": (ROLE_ID, " , "), "not ids": ("organizers", "noah")}.items():
-            self.set_config(role_id, admin_ids)
-            for user_id in (ORGANIZER, ADMIN):
-                with self.subTest(case=case, user=user_id):
-                    self.assertEqual(self.open_series(user_id=user_id)["data"]["content"], bot_messages.NOT_SET_UP)
-        self.assertEqual(self.events(), [])
-
     def test_caller_without_the_role_is_refused_everywhere(self):
         self.add_series()
         ref = self.ref()
@@ -677,14 +672,6 @@ class TestAccess(EventTestCase):
         modal = self.open_series(user_id=ADMIN, roles=[])
         response = self.submit(modal["data"]["custom_id"], fill(modal, SERIES_DETAILS), user_id=ADMIN, roles=[])
         self.assertIn("Saved", response["data"]["content"])
-
-    def test_config_comes_from_the_environment_variables_terraform_sets(self):
-        self.addCleanup(importlib.reload, constants)
-        with patch.dict(os.environ, {"ORGANIZER_ROLE_ID": ROLE_ID, "ADMIN_DISCORD_IDS": f"{OTHER},{ADMIN}"}):
-            importlib.reload(constants)
-        for user_id in (OTHER, ADMIN):
-            with self.subTest(user=user_id):
-                self.assertEqual(self.open_series(user_id=user_id, roles=[])["type"], DiscordCallbackType.MODAL)
 
     def test_pick_lists_show_the_callers_records_of_the_right_kind(self):
         self.add_series(name="A Series")
@@ -724,6 +711,141 @@ class TestAccess(EventTestCase):
         self.assertEqual(self.events()[0]["description"], "New")
         self.assertEqual(self.press(f"event-remove|{theirs}", user_id=ADMIN, roles=[])["data"]["content"],
                          "Removed Melty Mondays.")
+
+
+class TestConfigItem(EventTestCase):
+    """Who may use the bot: the config item (PK=SK=CONFIG), read on every
+    interaction that checks access, never cached, with no other source."""
+
+    def assert_not_set_up(self, case=None, log=None):
+        """Every kind of interaction answers "not set up" (autocomplete: no
+        choices), for an organizer with the role and for an admin, and nothing
+        is written; the log says what is wrong and names no id."""
+        before = self.items()
+        for user_id in (ORGANIZER, ADMIN):
+            with self.subTest(case=case, user=user_id), redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(self.open_series(user_id=user_id)["data"]["content"], bot_messages.NOT_SET_UP)
+                self.assertEqual(self.submit("series-new|0|a|X", SERIES_DETAILS, user_id=user_id)["data"]["content"],
+                                 bot_messages.NOT_SET_UP)
+                self.assertEqual(self.press("event-cancel", user_id=user_id)["data"]["content"], bot_messages.NOT_SET_UP)
+                self.assertEqual(self.choices("event-remove", "event", user_id=user_id), [])
+                lines = [line for line in out.getvalue().splitlines() if line.startswith("[permissions]")]
+                self.assertEqual(len(lines), 4)
+                for line in lines:
+                    self.assertTrue(line.startswith("[permissions] not set up: "), line)
+                    if log:
+                        self.assertIn(log, line)
+                    for an_id in (ROLE_ID, ADMIN, ORGANIZER, OTHER):
+                        self.assertNotIn(an_id, line)
+        self.assertEqual(self.items(), before)
+
+    def test_well_formed_role_holder_and_admin_pass_others_and_dms_dont(self):
+        self.assertEqual(self.open_series()["type"], DiscordCallbackType.MODAL)
+        self.assertEqual(self.open_series(user_id=ADMIN, roles=[])["type"], DiscordCallbackType.MODAL)
+        self.assertEqual(self.open_series(user_id=OTHER, roles=[])["data"]["content"], bot_messages.REQUIRE_ORGANIZER_ROLE)
+        self.assertEqual(self.open_series(user_id=OTHER, roles=["555000000000000001"])["data"]["content"],
+                         bot_messages.REQUIRE_ORGANIZER_ROLE)
+        self.assertEqual(self.open_series(user_id=ADMIN, dm=True)["data"]["content"], bot_messages.REQUIRE_ORGANIZER_ROLE)
+
+    def test_missing_item_is_not_set_up(self):
+        self.table.delete_item(Key=CONFIG_KEY)
+        self.assert_not_set_up(log="config item missing")
+
+    def test_each_malformed_item_is_not_set_up_and_grants_nothing(self):
+        cases = {
+            "role not digits": ({"organizer_role_id": "organizers"}, "organizer_role_id is not a Discord id"),
+            "role 16 digits": ({"organizer_role_id": "1" * 16}, "organizer_role_id is not a Discord id"),
+            "role 21 digits": ({"organizer_role_id": "1" * 21}, "organizer_role_id is not a Discord id"),
+            "role with spaces": ({"organizer_role_id": f" {ROLE_ID} "}, "organizer_role_id is not a Discord id"),
+            "role a number": ({"organizer_role_id": Decimal(ROLE_ID)}, "organizer_role_id is not a string"),
+            "role missing": ({"organizer_role_id": None}, "organizer_role_id missing"),
+            "admins missing": ({"admin_discord_ids": None}, "admin_discord_ids missing"),
+            "admins empty": ({"admin_discord_ids": []}, "admin_discord_ids is empty"),
+            "admins a string": ({"admin_discord_ids": ADMIN}, "admin_discord_ids is not a list or string set"),
+            "admins comma-separated": ({"admin_discord_ids": f"{ADMIN},{OTHER}"},
+                                       "admin_discord_ids is not a list or string set"),
+            "admins a number set": ({"admin_discord_ids": {Decimal(ADMIN)}}, "admin_discord_ids has an entry"),
+            "one admin a number": ({"admin_discord_ids": [ADMIN, Decimal(OTHER)]}, "admin_discord_ids has an entry"),
+            "one bad admin entry": ({"admin_discord_ids": [ADMIN, "noah"]}, "admin_discord_ids has an entry"),
+            "one bad entry in a set": ({"admin_discord_ids": {ADMIN, "12345"}}, "admin_discord_ids has an entry"),
+        }
+        for case, (change, log) in cases.items():
+            item = {"organizer_role_id": ROLE_ID, "admin_discord_ids": [ADMIN], **change}
+            self.put_config(**{k: v for k, v in item.items() if v is not None})
+            self.assert_not_set_up(case, log)
+
+    def test_admins_as_a_string_set_work_like_a_list(self):
+        self.put_config(organizer_role_id=ROLE_ID, admin_discord_ids={ADMIN, OTHER})
+        for user_id in (ADMIN, OTHER):
+            with self.subTest(user=user_id):
+                self.assertEqual(self.open_series(user_id=user_id, roles=[])["type"], DiscordCallbackType.MODAL)
+        self.assertEqual(self.open_series(user_id=ORGANIZER)["type"], DiscordCallbackType.MODAL)
+        self.assertEqual(self.open_series(user_id=ORGANIZER, roles=[])["data"]["content"],
+                         bot_messages.REQUIRE_ORGANIZER_ROLE)
+
+    def test_other_attributes_are_ignored(self):
+        self.put_config(organizer_role_id=ROLE_ID, admin_discord_ids=[ADMIN], note="set by Noah",
+                        admins=["123"], organizer_role_ids=[OTHER], updated=Decimal(3))
+        self.assertEqual(self.open_series(user_id=ADMIN, roles=[])["type"], DiscordCallbackType.MODAL)
+        self.assertEqual(self.open_series(user_id=OTHER, roles=[])["data"]["content"], bot_messages.REQUIRE_ORGANIZER_ROLE)
+
+    def test_a_read_error_is_not_set_up_not_the_general_error(self):
+        errors = {"ClientError": ClientError({"Error": {"Code": "ProvisionedThroughputExceededException",
+                                                        "Message": "slow down"}}, "GetItem"),
+                  "BotoCoreError": EndpointConnectionError(endpoint_url="https://dynamodb.us-east-2.amazonaws.com")}
+        for name, error in errors.items():
+            with patch.object(self.table, "get_item", side_effect=error):
+                self.assert_not_set_up(name, f"config item unreadable ({type(error).__name__})")
+
+    def test_an_edit_applies_to_the_very_next_interaction(self):
+        self.assertEqual(self.open_series()["type"], DiscordCallbackType.MODAL)
+        # The organizer role changes: the old role holder is refused, the new one passes.
+        new_role = "1577712795540004914"
+        self.set_config(new_role, [ADMIN])
+        self.assertEqual(self.open_series()["data"]["content"], bot_messages.REQUIRE_ORGANIZER_ROLE)
+        self.assertEqual(self.open_series(roles=[new_role])["type"], DiscordCallbackType.MODAL)
+        # The admin list is replaced.
+        self.set_config(new_role, [OTHER])
+        self.assertEqual(self.open_series(user_id=ADMIN, roles=[])["data"]["content"], bot_messages.REQUIRE_ORGANIZER_ROLE)
+        self.assertEqual(self.open_series(user_id=OTHER, roles=[])["type"], DiscordCallbackType.MODAL)
+        # Removed: not set up at once; put back: works at once.
+        self.table.delete_item(Key=CONFIG_KEY)
+        self.assertEqual(self.open_series(roles=[new_role])["data"]["content"], bot_messages.NOT_SET_UP)
+        self.set_config(new_role, [OTHER])
+        self.assertEqual(self.open_series(roles=[new_role])["type"], DiscordCallbackType.MODAL)
+
+    def test_every_interaction_reads_the_item_once_consistently(self):
+        self.add_series()
+        ref = self.ref()
+        interactions = {
+            "command": lambda: self.run_command("event-remove", {"event": ref}),
+            "autocomplete": lambda: self.choices("event-remove", "event"),
+            "button": lambda: self.press("event-cancel"),
+            "form submit": lambda: self.submit("series-new|0|a|Another", SERIES_DETAILS),
+        }
+        for name, interact in interactions.items():
+            with self.subTest(interaction=name), patch.object(self.table, "get_item", wraps=self.table.get_item) as spy:
+                interact()
+                config_reads = [c for c in spy.call_args_list if c.kwargs.get("Key") == CONFIG_KEY]
+                self.assertEqual(len(config_reads), 1)
+                self.assertIs(config_reads[0].kwargs.get("ConsistentRead"), True)
+
+    def test_pick_lists_and_owner_queries_ignore_the_config_item(self):
+        self.add_series(name="A Series")
+        self.add_event(name="B Event")
+        self.add_series(user_id=OTHER, name="Other Series")
+        self.assertIn(CONFIG_KEY, [{"PK": i["PK"], "SK": i["SK"]} for i in self.table.scan()["Items"]])
+        everything = ["A Series (North America, Online series, AACC)", "B Event (North America, Online event, AACC)",
+                      "Other Series (North America, Online series, AACC)"]
+        # The admin's lists scan the whole table; an organizer's query their own records.
+        self.assertEqual([c["name"] for c in self.choices("event-remove", "event", user_id=ADMIN, roles=[])], everything)
+        self.assertEqual(len(self.choices("series-edit", "series", user_id=ADMIN, roles=[])), 2)
+        self.assertEqual(len(self.choices("event-edit", "event", user_id=ADMIN, roles=[])), 1)
+        self.assertEqual([c["name"] for c in self.choices("event-remove", "event")], everything[:2])
+        # The invariant check after each test covers EVENT# items only; the config item is untouched.
+        self.assertEqual(len(self.events()), 3)
+        self.assertEqual(self.table.get_item(Key=CONFIG_KEY)["Item"],
+                         {**CONFIG_KEY, "organizer_role_id": ROLE_ID, "admin_discord_ids": [ADMIN]})
 
 
 class TestRecordsNotMigrated(EventTestCase):

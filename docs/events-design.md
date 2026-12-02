@@ -18,9 +18,30 @@ Three parts, one AWS deployment (prod, us-east-2):
 | PK | SK | Holds |
 |---|---|---|
 | `ORG#<owner_id>` | `EVENT#<event_id>` | one event |
+| `CONFIG` | `CONFIG` | who may use the bot (the config item) |
 
 `owner_id` is `d` + the Discord id of whoever added the event. Ownership comes from the key, never
 from an attribute. Readers read only `EVENT#` items.
+
+### The config item
+
+```json
+{ "PK": "CONFIG", "SK": "CONFIG",
+  "organizer_role_id": "1577712795540004914",
+  "admin_discord_ids": ["221877940508557313"] }
+```
+
+- `organizer_role_id`: a string, the organizer role's Discord id (17–20 digits).
+- `admin_discord_ids`: the admins' Discord ids (17–20 digits each), at least one, as a list of
+  strings or a string set.
+- Other attributes are ignored. It is edited by hand (commands under "Operations"), never by the bot,
+  the worker or the refresh, and isn't an event: nothing that lists events reads it.
+- The bot reads it on every interaction that checks access (commands except `/help`, buttons, forms,
+  pick lists), with a consistent read and no caching, so an edit applies to the next interaction.
+  Nothing else holds these values.
+- Missing, unreadable, or not exactly as above (a wrong type, an id that isn't 17–20 digits, an empty
+  list, **one bad entry in the admin list**): every command, button and form answers "Teatime isn't
+  set up yet…", pick lists are empty, nothing is written, and the log says which part is wrong.
 
 ### Kinds and types
 
@@ -199,6 +220,7 @@ path, still listed by `/event-remove` and removable, and skipped by the weekly r
 
 - Scan, follow `LastEvaluatedKey`, and read only items whose `SK` begins with `EVENT#`. The owner is
   the `PK` after `ORG#`.
+- Other items exist (the config item, `PK` = `SK` = `CONFIG`); they are not events.
 - A valid record carries what the invariant guarantees. A record missing `kind`, `games`, `region`,
   `name` or an organizer, or with an invalid pair, isn't valid: leave it out; don't guess `kind` from
   `type` or `games` as AACC.
@@ -226,7 +248,8 @@ changed item's `PK` and `SK`, so a reader rescans on any record
 ([DynamoDB Streams](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html)).
 Its ARN is the Terraform output `dynamodb_stream_arn`. Teatime creates no consumer; a reader creates
 its own consumer and IAM. The weekly refresh writes `synced_at` on every linked record it checks, so
-each gives one stream record a week. A view type can't be changed without replacing the stream (a
+each gives one stream record a week. An edit to the config item gives one stream record like any
+other write. A view type can't be changed without replacing the stream (a
 new ARN). The table has `lifecycle { prevent_destroy = true }`, so a plan that would replace or
 destroy it fails.
 
@@ -234,15 +257,16 @@ destroy it fails.
 
 ### Access
 
-1. **The role.** Every command except `/help`, every button and every form first checks
-   `ORGANIZER_ROLE_ID`. A DM has no roles and is refused.
+1. **The role.** Every command except `/help`, every button, every form and every pick list first
+   reads the config item and checks the caller has its `organizer_role_id`. A DM has no roles and is
+   refused.
 2. **Ownership.** Edit, remove, **Edit details** and form submits act only on the caller's own
    records; each save checks again.
-3. **Admin.** Ids in `ADMIN_DISCORD_IDS` edit and remove every record and pass step 1 without the
-   role.
+3. **Admin.** Ids in the config item's `admin_discord_ids` edit and remove every record and pass
+   step 1 without the role.
 
-Both values live in `config.env` and reach the bot's environment through the release. Until both
-hold ids, every command answers that Teatime isn't set up. Every reply is private to the caller.
+While the config item is missing or malformed, everything but `/help` answers that Teatime isn't set
+up. `/help` reads nothing. Every reply is private to the caller.
 
 ### Commands
 
@@ -321,7 +345,7 @@ Every reply is private; "nothing opens" means no form appears.
 
 | When | What happens |
 |---|---|
-| Teatime's config is missing | "Teatime isn't set up yet…" |
+| The config item missing, unreadable or malformed | "Teatime isn't set up yet…" |
 | No organizer role, or a DM | the organizer-role refusal |
 | `name` blank after cleaning | "The event name can't be blank…"; nothing opens |
 | A name too long for the form's id | "That name is too long for Discord's form…"; nothing opens |
@@ -432,7 +456,9 @@ been seen yet.
 - The deploy role, `tf-apigw-ddb-lambda-sqs` (managed in `aws-tf-iam-roles`), needs
   `EventBridgeFullAccess` for the weekly refresh's rule and target, on top of its Lambda, API
   Gateway, SQS, DynamoDB, Secrets Manager and CloudWatch policies.
-- `config.env`: the organizer role and admins. The start.gg token is the `STARTGG_API_KEY` repo
+- Who may use the bot: the config item in the table, edited by hand (no release carries it); the
+  bot's role reads it with the `dynamodb:GetItem` it already has. `config.env` holds only release
+  settings. The start.gg token is the `STARTGG_API_KEY` repo
   secret, written to Secrets Manager (`teatime-startgg-api-token-prod`) on each release.
 - Logs name users and servers by id only, never tokens or payloads.
 
@@ -454,11 +480,51 @@ been seen yet.
 
   `--cli-read-timeout 0` keeps the CLI waiting past its 60-second default
   ([AWS CLI options](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-options.html)).
+- **Who may use the bot** is the config item, changed by hand with an AWS login; an edit applies
+  to the next interaction. Neither attribute name is a reserved word; the commands name them
+  through placeholders anyway. Discord ids are strings.
+
+  Create it (once; fails if it exists):
+
+  ```bash
+  aws dynamodb put-item --region us-east-2 --table-name teatime-data-prod \
+    --item '{"PK":{"S":"CONFIG"},"SK":{"S":"CONFIG"},"organizer_role_id":{"S":"<role id>"},"admin_discord_ids":{"L":[{"S":"<admin id>"}]}}' \
+    --condition-expression 'attribute_not_exists(PK)'
+  ```
+
+  Change the organizer role:
+
+  ```bash
+  aws dynamodb update-item --region us-east-2 --table-name teatime-data-prod \
+    --key '{"PK":{"S":"CONFIG"},"SK":{"S":"CONFIG"}}' \
+    --update-expression 'SET #role = :role' --condition-expression 'attribute_exists(PK)' \
+    --expression-attribute-names '{"#role":"organizer_role_id"}' \
+    --expression-attribute-values '{":role":{"S":"<role id>"}}'
+  ```
+
+  Replace the admin list (every admin, in one list):
+
+  ```bash
+  aws dynamodb update-item --region us-east-2 --table-name teatime-data-prod \
+    --key '{"PK":{"S":"CONFIG"},"SK":{"S":"CONFIG"}}' \
+    --update-expression 'SET #admins = :admins' --condition-expression 'attribute_exists(PK)' \
+    --expression-attribute-names '{"#admins":"admin_discord_ids"}' \
+    --expression-attribute-values '{":admins":{"L":[{"S":"<admin id>"},{"S":"<another admin id>"}]}}'
+  ```
+
+  Read it back:
+
+  ```bash
+  aws dynamodb get-item --region us-east-2 --table-name teatime-data-prod --consistent-read \
+    --key '{"PK":{"S":"CONFIG"},"SK":{"S":"CONFIG"}}'
+  ```
+
 - **Rolling back** to an older version: its bot reads newer attributes it doesn't know and ignores
   them, but its save rewrites the whole item from its own model, so an edit drops them (1.2.0 would
   drop `current_dates`, and its lookup writes `current_start_at` / `current_end_at` back). Run the
   refresh by hand after rolling forward again. Rolling back Terraform to a version without the
-  weekly refresh removes it.
+  weekly refresh removes it. Rolling back to 1.2.1 or earlier takes access from that tag's
+  `config.env` again (organizer role `1577055175468654673`), not from the config item.
 - **Hand fixes** to the table are conditional `update-item`s, conditioned on the item's current
   `event_url` and `type`; any expression naming `current_dates` (or another reserved word's
   attribute) uses `--expression-attribute-names`.
@@ -486,3 +552,7 @@ been seen yet.
 - A failed scheduled run isn't retried.
 - A record without the invariant can be removed but not edited.
 - The table has `prevent_destroy`.
+- The config item is read on every interaction, never cached.
+- The config item is the only source of access settings; there is no fallback.
+- No bot command changes the config item.
+- One bad entry in the admin list makes the whole config item invalid.

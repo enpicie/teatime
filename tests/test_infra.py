@@ -1,6 +1,7 @@
 """Text checks on terraform/infra for the settings tests elsewhere can't reach.
 CI's `terraform validate` checks the syntax; these check the values."""
 import re
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -112,24 +113,78 @@ class TestInfra(unittest.TestCase):
         bot = _block((INFRA / "main.tf").read_text(encoding="utf-8"), 'resource "aws_lambda_function" "bot_lambda"')
         self.assertRegex(bot, r"DEFERRED_WORKER_QUEUE_URL\s*=\s*aws_sqs_queue\.deferred_worker\.url")
 
-    def test_access_config_reaches_the_bot_lambda_from_config_env(self):
-        """config.env -> release.yml -> workflow-deploy.yml -> Terraform -> the bot's environment."""
-        root = INFRA.parent.parent
-        config = dict(line.split("=", 1) for line in (root / "config.env").read_text(encoding="utf-8").splitlines() if "=" in line)
-        self.assertEqual(config["ORGANIZER_ROLE_ID"], "1577055175468654673")
-        self.assertEqual(config["ADMIN_DISCORD_IDS"], "221877940508557313")
-        release = (root / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-        deploy = (root / ".github" / "workflows" / "workflow-deploy.yml").read_text(encoding="utf-8")
-        variables = (INFRA / "variables.tf").read_text(encoding="utf-8")
-        bot = _block((INFRA / "main.tf").read_text(encoding="utf-8"), 'resource "aws_lambda_function" "bot_lambda"')
-        for env, var in (("ORGANIZER_ROLE_ID", "organizer_role_id"), ("ADMIN_DISCORD_IDS", "admin_discord_ids")):
-            with self.subTest(env=env):
-                self.assertIn(f'echo "{env}=${env}" >> $GITHUB_OUTPUT', release)
-                self.assertIn(f"{env}: ${{{{ steps.set-vars.outputs.{env} }}}}", release)
-                self.assertIn(f"{var}: ${{{{ needs.read-config.outputs.{env} }}}}", release)
-                self.assertIn(f"TF_VAR_{var}=${{{{ inputs.{var} }}}}", deploy)
-                self.assertRegex(_block(variables, f'variable "{var}"'), r'default\s*=\s*""')
-                self.assertRegex(bot, rf"{env}\s*=\s*var\.{var}\b")
+
+class TestAccessConfigIsNotDeployed(unittest.TestCase):
+    """Who may use the bot is the config item in the table, edited by hand; no
+    release carries it. The environment names are built here so that a search
+    for them finds nothing in the repo."""
+    ROOT = INFRA.parent.parent
+    ENV_NAMES = ("ORGANIZER" + "_ROLE_ID", "ADMIN" + "_DISCORD_IDS")
+    VARS = ("organizer" + "_role_id", "admin" + "_discord_ids")
+
+    def read(self, *parts):
+        return self.ROOT.joinpath(*parts).read_text(encoding="utf-8")
+
+    def test_the_bot_lambda_environment_is_exactly_the_four_it_needs(self):
+        bot = _block(self.read("terraform", "infra", "main.tf"), 'resource "aws_lambda_function" "bot_lambda"')
+        names = re.findall(r"^\s*([A-Z0-9_]+)\s*=", _block(_block(bot, "environment"), "variables"), re.M)
+        self.assertEqual(names, ["REGION", "PUBLIC_KEY", "DYNAMODB_TABLE_NAME", "DEFERRED_WORKER_QUEUE_URL"])
+
+    def test_no_terraform_variable_for_it(self):
+        for tf in sorted(INFRA.glob("*.tf")):
+            for var in self.VARS:
+                with self.subTest(file=tf.name, var=var):
+                    self.assertNotIn(var, tf.read_text(encoding="utf-8"))
+
+    def test_config_env_holds_only_the_release_settings(self):
+        keys = [line.split("=", 1)[0] for line in self.read("config.env").splitlines() if "=" in line]
+        self.assertEqual(keys, ["APP_NAME", "AWS_REGION", "ARTIFACT_S3_BUCKET_PROD", "PYTHON_RUNTIME",
+                                "LAMBDA_ARCHITECTURE", "DISCORD_PUBLIC_KEY_PROD"])
+
+    def test_release_reads_and_passes_every_other_setting_as_before(self):
+        release = self.read(".github", "workflows", "release.yml")
+        outputs = re.findall(r"^      ([A-Z0-9_]+): \$\{\{ steps\.set-vars\.outputs\.([A-Z0-9_]+) \}\}$", release, re.M)
+        expected = ["APP_NAME", "AWS_REGION", "ARTIFACT_S3_BUCKET_PROD", "PYTHON_RUNTIME", "LAMBDA_ARCHITECTURE",
+                    "DISCORD_PUBLIC_KEY", "APP_VERSION"]
+        self.assertEqual(outputs, [(name, name) for name in expected])
+        echoed = re.findall(r'^          echo "([A-Z0-9_]+)=\$([A-Z0-9_]+)" >> \$GITHUB_OUTPUT$', release, re.M)
+        self.assertEqual(echoed, [(name, "DISCORD_PUBLIC_KEY_PROD" if name == "DISCORD_PUBLIC_KEY" else name)
+                                  for name in expected])
+        deploy_job = release[release.index("  deploy:"):release.index("  register-commands:")]
+        passed = re.findall(r"^      ([a-z0-9_]+): ", deploy_job[deploy_job.index("    with:"):deploy_job.index("    secrets:")], re.M)
+        self.assertEqual(passed, ["app_name", "aws_region", "python_runtime", "lambda_architecture", "app_version",
+                                  "discord_public_key", "deployment_env", "artifact_s3_bucket", "force_rebuild_layer"])
+        secrets = re.findall(r"^      ([A-Z0-9_]+): \$\{\{ secrets\.\1 \}\}$", deploy_job, re.M)
+        self.assertEqual(secrets, ["AWS_ROLE_ARN_LAMBDA_APIGW_DDB_SQS", "AWS_ROLE_ARN_S3", "STARTGG_API_KEY"])
+
+    def test_deploy_takes_every_other_input_and_passes_every_other_variable_as_before(self):
+        deploy = self.read(".github", "workflows", "workflow-deploy.yml")
+        inputs_block = deploy[deploy.index("    inputs:"):deploy.index("    secrets:")]
+        inputs = re.findall(r"^      ([a-z0-9_]+):$", inputs_block, re.M)
+        self.assertEqual(inputs, ["app_name", "deployment_env", "python_runtime", "aws_region", "artifact_s3_bucket",
+                                  "app_version", "discord_public_key", "lambda_architecture", "force_rebuild_layer"])
+        tf_vars = re.findall(r"^\s+TF_VAR_([a-z0-9_]+)=", deploy, re.M)
+        self.assertEqual(tf_vars, ["app_name", "aws_region", "python_runtime", "architecture", "deployment_env",
+                                   "bucket_name", "app_lambda_layer_s3_key", "app_lambda_layer_hash_s3_key",
+                                   "deferred_worker_lambda_layer_s3_key", "deferred_worker_lambda_layer_hash_s3_key",
+                                   "discord_public_key", "startgg_api_key"])
+        # Every variable passed is one Terraform declares.
+        declared = re.findall(r'^variable "([a-z0-9_]+)"', self.read("terraform", "infra", "variables.tf"), re.M)
+        self.assertLessEqual(set(tf_vars), set(declared))
+
+    def test_neither_name_is_anywhere_in_the_repo(self):
+        try:
+            listed = subprocess.run(["git", "ls-files"], cwd=self.ROOT, capture_output=True, text=True, check=True).stdout
+        except (OSError, subprocess.CalledProcessError):
+            self.skipTest("git not available")
+        for path in listed.splitlines():
+            file = self.ROOT / path
+            if not file.is_file() or file.suffix in {".png", ".jpg", ".zip"}:
+                continue
+            text = file.read_text(encoding="utf-8", errors="ignore")
+            for name in self.ENV_NAMES + tuple(f"TF_VAR_{v}" for v in self.VARS):
+                with self.subTest(path=path, name=name):
+                    self.assertNotIn(name, text)
 
 
 if __name__ == "__main__":

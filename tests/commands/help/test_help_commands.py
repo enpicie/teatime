@@ -1,9 +1,8 @@
 """/help through bot.py: its text, privately, for anyone who can run it."""
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock
 
 import bot
-import constants
 from enums import DiscordCallbackType
 
 # The text proposed in docs/events-design.md, "Commands"; Noah approves wording on sight before release.
@@ -36,16 +35,19 @@ def _help_body(dm: bool) -> dict:
 
 class TestHelp(unittest.TestCase):
     def test_help_prints_the_approved_text_privately_to_anyone_who_can_run_it(self):
-        # No role, and Teatime not even set up: every event command would refuse.
-        # No AWS services either, so /help can read or change nothing.
-        with patch.object(constants, "ORGANIZER_ROLE_ID", None), patch.object(constants, "ADMIN_DISCORD_IDS", None):
+        # No role, and no config item: every event command would refuse. /help
+        # reads nothing: with no AWS services, and with a table it never touches.
+        for services in ("none", "a table"):
+            aws_services = None if services == "none" else MagicMock()
             for dm in (False, True):
-                with self.subTest(dm=dm):
-                    response = bot.process_bot_command(_help_body(dm), None)
+                with self.subTest(services=services, dm=dm):
+                    response = bot.process_bot_command(_help_body(dm), aws_services)
                     self.assertEqual(response["type"], DiscordCallbackType.MESSAGE_WITH_SOURCE)
                     self.assertEqual(response["data"]["content"], APPROVED)
                     self.assertEqual(response["data"]["flags"] & 64, 64)
                     self.assertEqual(response["data"]["allowed_mentions"], {"parse": []})
+                    if aws_services is not None:
+                        self.assertEqual(aws_services.dynamodb_table.mock_calls, [])
 
 
 if __name__ == "__main__":

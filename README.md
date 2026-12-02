@@ -44,17 +44,16 @@ Everything Noah configures, in order. Most of it is by hand, once.
    (Terraform) and `AWS_ROLE_ARN_S3` (artifact upload), which repos in the
    `enpicie` org inherit.
 2. **[config.env](./config.env)** is already filled in: the app name, region
-   `us-east-2`, the artifact bucket, the public key (`DISCORD_PUBLIC_KEY_PROD`),
-   and who may use the bot:
-   - `ORGANIZER_ROLE_ID`, the organizer role's id;
-   - `ADMIN_DISCORD_IDS`, the admins' Discord user ids, comma-separated
-     (`111,222`).
+   `us-east-2`, the artifact bucket and the public key
+   (`DISCORD_PUBLIC_KEY_PROD`). All of it is public and safe to commit.
 
-   All of it is public and safe to commit. The release pipeline passes the
-   last two to the bot Lambda's environment. Until both are set, every command
-   answers that Teatime isn't set up. To change the role or the admins later,
-   edit the file and release again. (Ids: Discord → Settings → Advanced →
-   Developer Mode, then right-click a name or role → Copy ID.)
+   **Who may use the bot** isn't in it: it is the config item in the table
+   (`PK` = `SK` = `CONFIG`, with `organizer_role_id` and `admin_discord_ids`),
+   created by hand once the table exists (after step 3) and changed by hand
+   any time, with no release. The `aws dynamodb` commands are in the design
+   doc's "Operations". Until it exists, every command answers that Teatime
+   isn't set up. (Ids: Discord → Settings → Advanced → Developer Mode, then
+   right-click a name or role → Copy ID.)
 3. **Deploy:** push a version tag (`git tag 1.0.0 && git push origin 1.0.0`).
    The Release Pipeline runs the tests, deploys prod, **and registers every
    command with Discord** (step 6). The next steps need what the deploy
@@ -171,12 +170,12 @@ images (`icon_url`, `banner_url`). Replies show dates as Discord timestamps
 (`<t:UNIX:f>`), which each reader's Discord writes in their own zone.
 
 Access, checked on every command, button and form:
-1. **The role.** The caller needs the `ORGANIZER_ROLE_ID` role
-   ([Setup](#setup) step 2). Discord sends the caller's roles with each
+1. **The role.** The caller needs the config item's `organizer_role_id`
+   role ([Setup](#setup) step 2), read from the table on every interaction. Discord sends the caller's roles with each
    interaction, so this needs no bot token. A DM has no roles and is refused.
 2. **Ownership.** Edit, remove and the buttons act only on the caller's own
    records, and each save checks again. The pick lists show only those.
-3. **Admin.** Ids in `ADMIN_DISCORD_IDS` edit and remove any record, see every
+3. **Admin.** Ids in the config item's `admin_discord_ids` edit and remove any record, see every
    record in the pick lists, and pass step 1 without the role.
 
 Links must be `https` on the `LINK_HOSTS` list in

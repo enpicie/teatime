@@ -115,7 +115,7 @@ def _reply_after_save(event: DiscordEvent, aws_services: AWSServices, saved: Eve
 ##########################################
 def add_series(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage | ModalResponse:
     """/series-add: checks the options, then opens the series form."""
-    config = permissions_helper.verify_organizer_or_fail(event)
+    config = permissions_helper.verify_organizer_or_fail(event, aws_services.dynamodb_table)
     if isinstance(config, ResponseMessage):
         return config
     custom_id = event_helper.new_series_form_id(
@@ -127,7 +127,7 @@ def add_series(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessag
 
 def add_event(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage | ModalResponse:
     """/event-add: checks the options, then opens the form for that type."""
-    config = permissions_helper.verify_organizer_or_fail(event)
+    config = permissions_helper.verify_organizer_or_fail(event, aws_services.dynamodb_table)
     if isinstance(config, ResponseMessage):
         return config
     event_type = event_helper.check_event_type(event.get_command_input_value("type"))
@@ -140,7 +140,7 @@ def add_event(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage
     return event_helper.build_event_form(custom_id, event_type, region)
 
 def _edit(event: DiscordEvent, aws_services: AWSServices, option: str, kind: str) -> ResponseMessage | ModalResponse:
-    config = permissions_helper.verify_organizer_or_fail(event)
+    config = permissions_helper.verify_organizer_or_fail(event, aws_services.dynamodb_table)
     if isinstance(config, ResponseMessage):
         return config
     saved = _get_picked_event_or_fail(config, event, option, aws_services)
@@ -162,7 +162,7 @@ def edit_event(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessag
 def remove(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage:
     """/event-remove: asks first, with Remove and Cancel buttons. Any record
     can be removed, a series, an event, or one that can't be edited."""
-    config = permissions_helper.verify_organizer_or_fail(event)
+    config = permissions_helper.verify_organizer_or_fail(event, aws_services.dynamodb_table)
     if isinstance(config, ResponseMessage):
         return config
     saved = _get_picked_event_or_fail(config, event, "event", aws_services)
@@ -208,7 +208,7 @@ def _add(event: DiscordEvent, aws_services: AWSServices, kind: str, event_type: 
 
 def submit_new_series(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage:
     """The new series form. What the command decided rides in its id and is checked again."""
-    config = permissions_helper.verify_organizer_or_fail(event)
+    config = permissions_helper.verify_organizer_or_fail(event, aws_services.dynamodb_table)
     if isinstance(config, ResponseMessage):
         return config
     region, game, name = event_helper.read_new_series(event.get_custom_id())
@@ -216,7 +216,7 @@ def submit_new_series(event: DiscordEvent, aws_services: AWSServices) -> Respons
 
 def submit_new_event(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage:
     """The new event form. What the command decided rides in its id and is checked again."""
-    config = permissions_helper.verify_organizer_or_fail(event)
+    config = permissions_helper.verify_organizer_or_fail(event, aws_services.dynamodb_table)
     if isinstance(config, ResponseMessage):
         return config
     event_type, region, game, name = event_helper.read_new_event(event.get_custom_id())
@@ -255,7 +255,7 @@ def _save_edit(config: BotConfig, event: DiscordEvent, aws_services: AWSServices
 
 def submit_series_edit(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage:
     """The series edit form."""
-    config = permissions_helper.verify_organizer_or_fail(event)
+    config = permissions_helper.verify_organizer_or_fail(event, aws_services.dynamodb_table)
     if isinstance(config, ResponseMessage):
         return config
     owner_id, event_id = event_helper.read_edit_series(event.get_custom_id())
@@ -263,7 +263,7 @@ def submit_series_edit(event: DiscordEvent, aws_services: AWSServices) -> Respon
 
 def submit_event_edit(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage:
     """The event edit form."""
-    config = permissions_helper.verify_organizer_or_fail(event)
+    config = permissions_helper.verify_organizer_or_fail(event, aws_services.dynamodb_table)
     if isinstance(config, ResponseMessage):
         return config
     owner_id, event_id, event_type = event_helper.read_edit_event(event.get_custom_id())
@@ -275,7 +275,7 @@ def submit_event_edit(event: DiscordEvent, aws_services: AWSServices) -> Respons
 ##########################################
 def open_edit_details(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage | ModalResponse:
     """The Edit details button: opens the pre-filled form for that record."""
-    config = permissions_helper.verify_organizer_or_fail(event)
+    config = permissions_helper.verify_organizer_or_fail(event, aws_services.dynamodb_table)
     if isinstance(config, ResponseMessage):
         return config
     owner_id, event_id = event_helper.split_custom_id(event.get_custom_id(), 2)
@@ -286,7 +286,7 @@ def open_edit_details(event: DiscordEvent, aws_services: AWSServices) -> Respons
 
 def confirm_remove(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage:
     """The Remove button: deletes the record and edits the question into the answer."""
-    config = permissions_helper.verify_organizer_or_fail(event)
+    config = permissions_helper.verify_organizer_or_fail(event, aws_services.dynamodb_table)
     if isinstance(config, ResponseMessage):
         return config
     owner_id, event_id = event_helper.split_custom_id(event.get_custom_id(), 2)
@@ -301,7 +301,7 @@ def confirm_remove(event: DiscordEvent, aws_services: AWSServices) -> ResponseMe
 
 def cancel_remove(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage:
     """The Cancel button: changes nothing and clears the buttons."""
-    config = permissions_helper.verify_organizer_or_fail(event)
+    config = permissions_helper.verify_organizer_or_fail(event, aws_services.dynamodb_table)
     if isinstance(config, ResponseMessage):
         return config
     return ResponseMessage(content=bot_messages.REMOVE_CANCELLED).as_update()

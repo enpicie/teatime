@@ -1,7 +1,9 @@
 """DynamoDB access for the bot's single table.
 
-Key scheme (docs/events-design.md, "Records and keys"): every item is an event,
-- PK = "ORG#<owner_id>", SK = "EVENT#<event_id>"
+Key scheme (docs/events-design.md, "Records and keys"):
+- an event: PK = "ORG#<owner_id>", SK = "EVENT#<event_id>"
+- the config item (who may use the bot): PK = SK = "CONFIG", edited by hand
+  and only read here. Every query and scan below reads EVENT# items only.
 
 Ownership comes from the key: every write names one owner (whoever posted the
 event) and touches only records under that owner's PK.
@@ -32,6 +34,15 @@ def build_org_pk(owner_id: str) -> str:
 def build_event_key(owner_id: str, event_id: str) -> dict:
     """Build the DynamoDB primary key dict for an EVENT record."""
     return {PK_ATTR: build_org_pk(owner_id), SK_ATTR: Event.Keys.SK_EVENT_PREFIX + event_id}
+
+CONFIG_KEY = {PK_ATTR: "CONFIG", SK_ATTR: "CONFIG"}
+
+
+def get_config_item(table: Table) -> Optional[dict]:
+    """The config item, read consistently so a hand edit applies to the next
+    interaction; None if it doesn't exist. A DynamoDB error raises."""
+    print("[db] GET CONFIG")
+    return table.get_item(Key=CONFIG_KEY, ConsistentRead=True).get("Item")
 
 def _is_conditional_check_failure(error: ClientError) -> bool:
     return error.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException"
