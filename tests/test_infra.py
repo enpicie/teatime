@@ -46,6 +46,46 @@ class TestInfra(unittest.TestCase):
                 for _ in re.finditer(r"\.stream_arn\b", tf.read_text(encoding="utf-8"))]
         self.assertEqual(uses, ["outputs.tf"])
 
+    def test_the_refresh_runs_weekly_from_an_eventbridge_rule(self):
+        refresh = (INFRA / "startgg_refresh.tf").read_text(encoding="utf-8")
+        rule = _block(refresh, 'resource "aws_cloudwatch_event_rule" "startgg_refresh_schedule"')
+        self.assertRegex(rule, r'schedule_expression\s*=\s*"cron\(0 10 \? \* SUN \*\)"')
+        target = _block(refresh, 'resource "aws_cloudwatch_event_target" "startgg_refresh"')
+        self.assertRegex(target, r"rule\s*=\s*aws_cloudwatch_event_rule\.startgg_refresh_schedule\.name")
+        self.assertRegex(target, r"arn\s*=\s*aws_lambda_function\.startgg_refresh\.arn")
+        permission = _block(refresh, 'resource "aws_lambda_permission" "startgg_refresh_eventbridge"')
+        self.assertRegex(permission, r'principal\s*=\s*"events\.amazonaws\.com"')
+        self.assertRegex(permission, r"source_arn\s*=\s*aws_cloudwatch_event_rule\.startgg_refresh_schedule\.arn")
+        self.assertRegex(permission, r"function_name\s*=\s*aws_lambda_function\.startgg_refresh\.function_name")
+        # A rule, not EventBridge Scheduler: the deploy role's policy grants rule actions only.
+        self.assertNotIn("aws_scheduler_schedule", refresh)
+        # No retries of a failed run (Lambda's asynchronous default is two).
+        retries = _block(refresh, 'resource "aws_lambda_function_event_invoke_config" "startgg_refresh"')
+        self.assertRegex(retries, r"function_name\s*=\s*aws_lambda_function\.startgg_refresh\.function_name")
+        self.assertRegex(retries, r"maximum_retry_attempts\s*=\s*0\b")
+
+    def test_the_refresh_lambda_runs_the_handler_in_the_worker_package_from_its_zip(self):
+        refresh = (INFRA / "startgg_refresh.tf").read_text(encoding="utf-8")
+        function = _block(refresh, 'resource "aws_lambda_function" "startgg_refresh"')
+        self.assertRegex(function, r'handler\s*=\s*"startgg_refresh\.handler"')
+        self.assertRegex(function, r"s3_key\s*=\s*data\.aws_s3_object\.deferred_worker_zip_latest\.key")
+        self.assertRegex(function, r"aws_lambda_layer_version\.deferred_worker_layer\.arn")
+        self.assertRegex(function, r"STARTGG_SECRET_NAME\s*=\s*aws_secretsmanager_secret\.startgg_api_token\.name")
+        worker = INFRA.parent.parent / "jobs" / "deferred_worker" / "startgg_refresh.py"
+        self.assertIn("def handler(event, context):", worker.read_text(encoding="utf-8"))
+
+    def test_the_refresh_role_has_only_what_it_needs(self):
+        refresh = (INFRA / "startgg_refresh.tf").read_text(encoding="utf-8")
+        role = _block(refresh, 'resource "aws_iam_role" "startgg_refresh_role"')
+        self.assertRegex(role, r'name\s*=\s*"LambdaExecutionRole-')
+        policy = _block(refresh, 'resource "aws_iam_role_policy" "startgg_refresh_policy"')
+        actions = re.findall(r'"((?:dynamodb|secretsmanager|sqs|s3|events|iam|lambda):[A-Za-z*]+)"', policy)
+        self.assertEqual(sorted(actions), ["dynamodb:Scan", "dynamodb:UpdateItem", "secretsmanager:GetSecretValue"])
+        self.assertRegex(policy, r"Resource\s*=\s*aws_dynamodb_table\.bot_table\.arn\b")
+        self.assertRegex(policy, r"Resource\s*=\s*aws_secretsmanager_secret\.startgg_api_token\.arn\b")
+        self.assertRegex(_block(refresh, 'resource "aws_lambda_function" "startgg_refresh"'),
+                         r"role\s*=\s*aws_iam_role\.startgg_refresh_role\.arn")
+
     def test_startgg_secret_has_the_name_the_readme_gives_and_the_worker_reads_it(self):
         startgg = (INFRA / "startgg.tf").read_text(encoding="utf-8")
         secret = _block(startgg, 'resource "aws_secretsmanager_secret" "startgg_api_token"')
