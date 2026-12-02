@@ -13,6 +13,11 @@ output "dynamodb_table_name" {
   value       = aws_dynamodb_table.bot_table.name
 }
 
+output "dynamodb_stream_arn" {
+  description = "ARN of the table's KEYS_ONLY stream, for sites that read the table to consume"
+  value       = aws_dynamodb_table.bot_table.stream_arn
+}
+
 output "deferred_worker_queue_url" {
   description = "URL of the SQS queue feeding the deferred worker"
   value       = aws_sqs_queue.deferred_worker.url

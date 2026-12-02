@@ -30,6 +30,22 @@ class TestInfra(unittest.TestCase):
         table = _block((INFRA / "dynamodb.tf").read_text(encoding="utf-8"), 'resource "aws_dynamodb_table" "bot_table"')
         self.assertRegex(table, r'name\s*=\s*"\$\{var\.app_name\}-data-\$\{var\.deployment_env\}"')
 
+    def test_table_has_a_keys_only_stream_and_cannot_be_destroyed(self):
+        table = _block((INFRA / "dynamodb.tf").read_text(encoding="utf-8"), 'resource "aws_dynamodb_table" "bot_table"')
+        self.assertRegex(table, r"stream_enabled\s*=\s*true")
+        self.assertRegex(table, r'stream_view_type\s*=\s*"KEYS_ONLY"')
+        self.assertRegex(_block(table, "lifecycle"), r"prevent_destroy\s*=\s*true")
+
+    def test_stream_arn_is_an_output(self):
+        output = _block((INFRA / "outputs.tf").read_text(encoding="utf-8"), 'output "dynamodb_stream_arn"')
+        self.assertRegex(output, r"value\s*=\s*aws_dynamodb_table\.bot_table\.stream_arn")
+
+    def test_no_stream_consumer_is_created_here(self):
+        # Teatime owns no consumer (docs/events-design.md, section 2.8).
+        uses = [tf.name for tf in sorted(INFRA.glob("*.tf"))
+                for _ in re.finditer(r"\.stream_arn\b", tf.read_text(encoding="utf-8"))]
+        self.assertEqual(uses, ["outputs.tf"])
+
     def test_startgg_secret_has_the_name_the_readme_gives_and_the_worker_reads_it(self):
         startgg = (INFRA / "startgg.tf").read_text(encoding="utf-8")
         secret = _block(startgg, 'resource "aws_secretsmanager_secret" "startgg_api_token"')

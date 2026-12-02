@@ -1,11 +1,25 @@
 # ── Feature: DynamoDB ────────────────────────────────────────────────────────
-# Single table, pay-per-request.
+# Single table, pay-per-request (docs/events-design.md, section 2).
 
 resource "aws_dynamodb_table" "bot_table" {
   name         = "${var.app_name}-data-${var.deployment_env}"
   billing_mode = "PAY_PER_REQUEST"
-  hash_key     = "PK" # "ORG#<organizer_id>" for an organizer's records
-  range_key    = "SK" # "PROFILE" or "EVENT#<event_id>"
+  hash_key     = "PK" # "ORG#<owner_id>": the person who posted the event
+  range_key    = "SK" # "EVENT#<event_id>"
+
+  # A stream of changes for sites that read the table (docs/events-design.md,
+  # section 2.8). KEYS_ONLY: a consumer rescans the table on any change, so it
+  # never needs item images, and a view type can't change without replacing
+  # the stream. Both settings update the table in place. Teatime owns no
+  # consumer: no Lambda, event source mapping or IAM for one lives here.
+  stream_enabled   = true
+  stream_view_type = "KEYS_ONLY"
+
+  # The table holds the only copy of the events: a plan that would replace or
+  # destroy it fails instead of deleting them.
+  lifecycle {
+    prevent_destroy = true
+  }
 
   # Only key attributes (and GSI keys) are declared; every other attribute is
   # schemaless and written by the bot as needed.
