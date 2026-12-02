@@ -211,7 +211,8 @@ path, still listed by `/event-remove` and removable, and skipped by the weekly r
   `current_dates`, one entry per game: that game's next start at the tournament and the tournament's
   end; possibly past.
 - An Online event never has `community_url`. It may have no start.gg link and typed dates only; with
-  a start.gg link it has `current_dates` and a top-level span. `timezone` says which zone its dates
+  a start.gg link it may also have `current_dates` (absent until a lookup succeeds), beside its
+  top-level `start_at` / `end_at`, the event's overall span. `timezone` says which zone its dates
   were typed in; the times are still UTC.
 - A Major's or Regional's dates are the tournament's own, only from start.gg. A standalone record
   without `start_at` has no dates yet.
