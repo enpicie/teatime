@@ -225,7 +225,7 @@ lookup can take longer. So saving an event with a start.gg link is split in two:
    into the result.
 
 The same refresh also runs on a schedule: an EventBridge rule runs a second
-Lambda from the worker's zip (`startgg_refresh.handler`) daily at 09:00 UTC,
+Lambda from the worker's zip (`startgg_refresh.handler`) on Sundays at 10:00 UTC,
 which re-reads start.gg for every linked series and every standalone event
 that hasn't ended, and stamps `synced_at` (design doc, section 3.8). A series
 gets the dates of the edition its link leads to now, as `current_start_at` /

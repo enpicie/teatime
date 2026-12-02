@@ -177,7 +177,7 @@ table above.
 - A series has `frequency` and never `start_at` / `end_at`. A series with a start.gg link may have
   `current_start_at` / `current_end_at`: the dates of the edition its link leads to now, possibly
   past. `synced_at` (any record with a start.gg link) is when start.gg was last read; it changes
-  daily, so a reader that rescans on any stream record rescans daily. A standalone record without
+  weekly, so a reader that rescans on any stream record rescans at least weekly. A standalone record without
   `start_at` has no dates yet. An Online event never has `community_url`, and may have no start.gg link and no start.gg dates. A
   Major's or Regional's dates come only from start.gg.
 - All text is plain text: render it as text, never HTML. Ignore attributes not in the table,
@@ -231,7 +231,7 @@ An Online series (organizer, frequency, image and current values illustrative):
   "icon_url": "https://images.start.gg/images/tournament/1/image-a.png",
   "banner_url": "https://images.start.gg/images/tournament/1/image-b.png",
   "current_start_at": "2026-12-02T01:30:00Z", "current_end_at": "2026-12-03T04:30:00Z",
-  "synced_at": "2026-12-02T09:00:04Z",
+  "synced_at": "2026-12-06T10:00:04Z",
   "created_at": "2026-12-01T03:12:44Z", "updated_at": "2026-12-01T03:12:44Z"
 }
 ```
@@ -302,7 +302,7 @@ item images, and a view type can't be changed without replacing the stream (a ne
 
 - Teatime owns no consumer: no Lambda, mapping or IAM for one. Whoever consumes it creates those.
 - The scheduled refresh writes `synced_at` on every linked record it checks (3.8), so each gives one
-  stream record a day.
+  stream record a week.
 - Adding a stream updates the table in place: the AWS provider's `stream_enabled` and
   `stream_view_type` carry no `ForceNew` and are applied through `UpdateTable`
   ([provider source, v6.36.0, `internal/service/dynamodb/table.go`](https://github.com/hashicorp/terraform-provider-aws/blob/v6.36.0/internal/service/dynamodb/table.go)).
@@ -540,10 +540,14 @@ the website accepts a lowercased short name. Both are first-live checks (section
 **The scheduled job.** An EventBridge rule runs a second Lambda, `teatime-startgg-refresh-prod`, from
 the deferred worker's zip and layer (no pipeline change), handler `startgg_refresh.handler`.
 
-- **When — Default (amendable):** daily at 09:00 UTC, `cron(0 9 * * ? *)` (AWS's
+- **When:** weekly, Sundays at 10:00 UTC, `cron(0 10 ? * SUN *)`. Noah, 2026-12-02: "im thinking
+  right now weekly sunday 4am CT job", then "Yes, weekly Sunday". A rule's cron is UTC only, so
+  10:00 UTC is 4am Central in winter and 5am in summer (**Default (amendable)**: 09:00 UTC would be
+  3am and 4am). Between runs a series' `current_*` dates can be up to a week behind its link; a save
+  through `/series-edit` refreshes them at once. (AWS's
   [scheduled-rule cron format](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-scheduled-rule-pattern.html):
-  six fields, UTC, `?` in day-of-week when day-of-month is `*`; its examples include
-  `cron(0 12 * * ? *)` for noon daily). A rule, not EventBridge Scheduler, which AWS now recommends:
+  six fields, UTC, `?` in day-of-month when day-of-week is given; its examples include
+  `cron(0 18 ? * MON-FRI *)`.) A rule, not EventBridge Scheduler, which AWS now recommends:
   the policy the deploy role will get grants rule actions only.
 - **What — Default (amendable):** it scans the `EVENT#` items and refreshes each that satisfies the
   invariant (2.7) and has a start.gg tournament or short link: every such series, and every such
@@ -556,8 +560,8 @@ the deferred worker's zip and layer (no pipeline change), handler `startgg_refre
   `unchanged`, `failed`, `changed` (removed or edited mid-run), `skipped` — and a line per failed or
   changed record, by `event_id` only: no names, tokens or payloads.
 - **`synced_at` on every success — Default (amendable):** written even when nothing else changed, so
-  it says when the data was last confirmed. So every linked record gives one stream record a day
-  (2.8), and a reader that rescans on any stream record rescans at least daily.
+  it says when the data was last confirmed. So every linked record gives one stream record a week
+  (2.8), and a reader that rescans on any stream record rescans at least weekly.
 - **Role:** its own, `LambdaExecutionRole-teatime-startgg-refresh-prod`: `dynamodb:Scan` and
   `dynamodb:UpdateItem` on the table, `secretsmanager:GetSecretValue` on the start.gg token, and the
   basic execution policy for its logs. Not the worker's role, which also consumes the queue and puts
