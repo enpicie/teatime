@@ -49,8 +49,9 @@ def _answer(tournament) -> Mock:
     return response
 
 
-def _tournament(slug, start=START, end=END):
-    return {"slug": f"tournament/{slug}", "startAt": start, "endAt": end, "images": [{"url": ICON, "type": "profile"}]}
+def _tournament(slug, start=START, end=END, short_slug=None):
+    return {"slug": f"tournament/{slug}", "shortSlug": short_slug, "startAt": start, "endAt": end,
+            "images": [{"url": ICON, "type": "profile"}]}
 
 
 class RefreshCase(unittest.TestCase):
@@ -137,7 +138,7 @@ class TestARun(RefreshCase):
                                ExpressionAttributeNames={"#k": "kind"})
         self.table.put_item(Item={"PK": f"ORG#d{OWNER}", "SK": "PROFILE", "name": "old profile"})
         self.tournaments.update({
-            "midweekmelty": _tournament("midweek-melting-50"),       # the API knows its shortSlug
+            "midweekmelty": _tournament("midweek-melting-50", short_slug="midweekmelty"),  # the API knows its shortSlug
             "melty-weekly-12": _tournament("melty-weekly-12"),
             "frosty-faustings-xix-2027": _tournament("frosty-faustings-xix-2027"),
             "house-party-eight-crazy-fights": _tournament("house-party-eight-crazy-fights"),
@@ -268,6 +269,35 @@ class TestBadPaths(RefreshCase):
         with patch.object(startgg_refresh.startgg_lookup, "refresh_event", side_effect=boom_once):
             counts = self.run_refresh()
         self.assertEqual((counts["failed"], counts["refreshed"]), (1, 1))
+
+
+class _PagedTable:
+    """The table, but every scan page holds at most two items, so a run spans pages."""
+    def __init__(self, table):
+        self.table = table
+        self.pages = 0
+
+    def scan(self, **kwargs):
+        self.pages += 1
+        return self.table.scan(Limit=2, **kwargs)
+
+    def update_item(self, **kwargs):
+        return self.table.update_item(**kwargs)
+
+
+class TestPagedScan(RefreshCase):
+    def test_a_scan_over_several_pages_reaches_every_record(self):
+        ids = [f"page{i:02d}" for i in range(7)]
+        self.put(*(_record(event_id, "series", "online", "https://www.start.gg/tournament/melty-weekly-12")
+                   for event_id in ids))
+        self.tournaments["melty-weekly-12"] = _tournament("melty-weekly-12")
+        paged = _PagedTable(self.table)
+        with self.assertLogs(level="INFO"):
+            counts = startgg_refresh.run(paged)
+        self.assertGreaterEqual(paged.pages, 4)
+        self.assertEqual(counts["refreshed"], 7)
+        for event_id in ids:
+            self.assertEqual(self.stored(event_id)["current_start_at"], START_AT)
 
 
 class TestHandlerAndMirrors(RefreshCase):

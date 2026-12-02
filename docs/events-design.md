@@ -519,14 +519,23 @@ is the last save by an organizer; `synced_at` is the last read of start.gg. (Bef
 save-time lookup also set `updated_at`.) The save-time job (3.5) turns the result into the reply;
 the scheduled job sends none.
 
-**Resolving a short link.** First `tournament(slug: <short name>)`, which start.gg's API answers for
-a tournament whose short slug it is (the caller's read on 2026-12-02: `midweekmelty` → Midweek
-Melting 50). When the API answers no tournament (`house-party`), the website's redirect from
-`https://www.start.gg/<name>` to `/tournament/<slug>` is read without following it. The log says
-which answered. An API failure (down, token missing) is a failed lookup and doesn't fall through to
-the website. Not verified: whether start.gg's Cloudflare lets the Lambda's website request through;
-no short-link lookup has run in prod (the worker's CloudWatch logs, read by the caller on
-2026-12-02). A link the API answers doesn't depend on it.
+**Resolving a short link.** First `tournament(slug: <short name>)` on start.gg's API, reading the
+tournament's `shortSlug` too. Its answer counts only when that `shortSlug` is the short name,
+ignoring case: the API may also match a different tournament's full slug, and a standalone event
+would then keep that tournament's link for good. Otherwise (no tournament, or one with another or
+no short slug) the website's redirect from `https://www.start.gg/<name>` to `/tournament/<slug>` is
+read without following it. The log says which answered. An API failure (down, token missing) is a
+failed lookup and doesn't fall through to the website.
+
+Observed on 2026-12-02 (the caller's read-only queries): `ffxix` and `FFXIX` both return Frosty
+Faustings XIX 2027 with `shortSlug` `FFXIX`, so the API ignores case and the bot's lowercased short
+names are safe there; `MidweekMelty` returns Midweek Melting 50 with `shortSlug` `midweekmelty`;
+`house-party-eight-crazy-fights` returns a tournament whose `shortSlug` is `house-party`, yet
+`house-party` returns nothing (cause unknown; possibly a hidden tournament holding that full slug).
+So the API doesn't resolve every short slug, and such links still go through the website. Not
+verified: whether start.gg's Cloudflare lets the Lambda's website request through (no short-link
+lookup has run in prod: the worker's CloudWatch logs, read by the caller on 2026-12-02), and whether
+the website accepts a lowercased short name. Both are first-live checks (section 6).
 
 **The scheduled job.** An EventBridge rule runs a second Lambda, `teatime-startgg-refresh-prod`, from
 the deferred worker's zip and layer (no pipeline change), handler `startgg_refresh.handler`.
@@ -558,11 +567,19 @@ the deferred worker's zip and layer (no pipeline change), handler `startgg_refre
   the Lambda (timeout 900 s), the rule, its target and an `aws_lambda_permission` for
   `events.amazonaws.com` scoped to the rule — the rule/target/permission pattern of Noah's
   `tf-module-eventbridge-scheduled-lambda`, without the module (it creates its own Lambda from a
-  zip). Output: `startgg_refresh_function_name`.
-- **Run it once by hand** after the deploy, with Noah's AWS login; it prints the summary counts:
+  zip). **Added resource for Noah to see:** an `aws_lambda_function_event_invoke_config` with
+  `maximum_retry_attempts = 0`. An EventBridge rule invokes the Lambda asynchronously, and Lambda
+  retries a failed asynchronous invocation twice by default
+  ([PutFunctionEventInvokeConfig](https://docs.aws.amazon.com/lambda/latest/api/API_PutFunctionEventInvokeConfig.html)),
+  so a run that timed out with start.gg down would otherwise run three times; the next day's run is
+  the retry. The deploy role can create it (`lambda:*`, `policy-lambda.tf`). Output:
+  `startgg_refresh_function_name`.
+- **Run it once by hand** after the migration (section 6, step 4), with Noah's AWS login; it prints
+  the summary counts. `--cli-read-timeout 0` keeps the CLI waiting past its 60-second default for a
+  long synchronous run ([AWS CLI options](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-options.html)):
 
   ```bash
-  aws lambda invoke --region us-east-2 --function-name teatime-startgg-refresh-prod refresh-result.json && cat refresh-result.json
+  aws lambda invoke --cli-read-timeout 0 --region us-east-2 --function-name teatime-startgg-refresh-prod refresh-result.json && cat refresh-result.json
   ```
 
 ## 4. The read API — designed, held
@@ -633,10 +650,29 @@ the Lambda permission (`lambda:AddPermission`) by its `lambda:*` (`policy-lambda
 1. attach `EventBridgeFullAccess` to `tf-apigw-ddb-lambda-sqs` in `aws-tf-iam-roles` (one
    `aws_iam_role_policy_attachment` in `role-lambda-apigw-ddb-sqs.tf`, like those in
    `role-eventbridge-lambda.tf`), apply it, then release; or
-2. release without the schedule's commit: the refresh code and the save-time refresh ship, and
-   nothing runs on a schedule.
+2. release without the schedule. Its Terraform is the branch's last commit, "Schedule the start.gg
+   refresh: EventBridge rule, Lambda, role"; revert it before tagging:
+
+   ```bash
+   git revert --no-edit $(git log --format=%H -n 1 --grep="^Schedule the start.gg refresh")
+   ```
+
+   Expect `terraform/infra/startgg_refresh.tf` and its three tests in `tests/test_infra.py` gone,
+   225 tests passing, no schedule resources in the plan, and nothing running on a schedule. The
+   refresh code and the save-time refresh still ship; `startgg_refresh.py` stays in the worker's zip,
+   harmless, since nothing invokes it. (Tagging the commit before it is equivalent.)
 
 A release with the schedule and without the policy fails at `terraform apply`.
+
+**Release steps, in order**, each after the one before it:
+
+1. **Deploy:** push the release tag (Noah's OK). This also registers the commands.
+2. **Delete `/event-list` at Discord** by hand (above).
+3. **Migrate** the three live records (Appendix A.1). Until then the refresh skips them, because
+   they don't satisfy the invariant.
+4. **Run the refresh once by hand** (3.8) and read its summary line.
+5. **First live saves:** the checks in 3.4, and, on a series with a short link the API doesn't
+   resolve, that the website redirect answers from the Lambda for a lowercased short name (3.8).
 
 ### Release 1 — kinds, games, the split commands, the stream, the start.gg refresh (built, not released)
 
@@ -657,9 +693,7 @@ A release with the schedule and without the policy fails at `terraform apply`.
   as migrated, re-run and reversed; the worker's guard; the stream
   settings, `prevent_destroy` and the output in `tests/test_infra.py`.
 - **Command registration:** yes (above). **Command deletion:** `/event-list`, by hand.
-- **Data:** the migration (Appendix A.1), right after the deploy.
-- **After the deploy:** run the refresh once by hand (3.8) and read its summary line in CloudWatch.
-- **First live use:** the checks in 3.4.
+- **After the deploy:** release steps 2–5 above.
 
 ### Release 2 — the read API: held (section 4)
 
@@ -685,11 +719,13 @@ organizer is now always the creator).
 
 The live table was read by the caller on 2026-12-02 (read-only scan): exactly three items, all
 `PK = ORG#d221877940508557313`, no `PROFILE` items, no legacy attributes, none with `kind` or
-`games`; the two offline ones have no organizer. `owner_id`, `event_id`, `created_at` and
-`updated_at` were confirmed present on all three, so the migration doesn't set them. No record is an
+`games`; the two offline ones have no organizer. `owner_id` (`d221877940508557313`), `event_id`,
+`created_at` and `updated_at` were confirmed present on all three, so the migration doesn't set
+them. No record is an
 Online event, so none needs a `timezone`.
 
-**When: right after release 1 deploys (Default (amendable)).** Release 1 never drops fields and
+**When: right after release 1 deploys (Default (amendable)), as step 3 of the release steps
+(section 6).** Release 1 never drops fields and
 refuses to edit a record without the invariant (2.7), so the minutes between deploy and migration
 lose nothing. Migrating before the deploy would leave the new fields under 1.1.8, whose edit replaces
 the whole item from the fields it knows (`dynamodb_utils.put_existing_event`, `Event.to_dynamodb`):

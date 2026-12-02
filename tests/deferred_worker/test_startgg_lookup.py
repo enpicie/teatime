@@ -102,9 +102,10 @@ class _WorkerCase(unittest.TestCase):
                                ExpressionAttributeNames={f"#{k}": k for k in values},
                                ExpressionAttributeValues={f":{k}": v for k, v in values.items()})
 
-    def answer(self, images, slug=None):
+    def answer(self, images, slug=None, short_slug=None):
         self.mock_post.return_value = _startgg_answer(
-            {"slug": slug, "startAt": _ts(2027, 2, 14, 15), "endAt": _ts(2027, 2, 17, 5), "images": images})
+            {"slug": slug, "shortSlug": short_slug, "startAt": _ts(2027, 2, 14, 15), "endAt": _ts(2027, 2, 17, 5),
+             "images": images})
 
     def answer_after_unknown_short_name(self, images):
         """The API knows no tournament by the short name; the slug the redirect gives answers."""
@@ -316,15 +317,48 @@ class TestShortLinks(_WorkerCase):
         self.mock_get.return_value = Mock(status_code=status, headers={"Location": location} if location else {})
 
     def test_a_short_name_the_api_knows_needs_no_redirect(self):
-        # As the API answered for midweekmelty on 2026-12-02: the tournament, with its own slug.
-        self.answer(IMAGES, slug="tournament/house-party-eight-crazy-fights")
-        with self.assertLogs(level="INFO") as logs:
-            self.run_job(self.SHORT_DETAILS)
-        self.mock_get.assert_not_called()
-        self.assertEqual(self.mock_post.call_args.kwargs["json"]["variables"], {"slug": "house-party"})
-        self.assertEqual(self.saved()["event_url"], "https://www.start.gg/tournament/house-party-eight-crazy-fights")
-        self.assertTrue(any("answered by the API" in line for line in logs.output))
-        self.assert_written_clean()
+        # As the API answers for a tournament's own short slug, in any case ("FFXIX" for
+        # Frosty Faustings XIX, observed 2026-12-02).
+        for short_slug in ("house-party", "HOUSE-Party"):
+            with self.subTest(short_slug=short_slug):
+                self.set_saved(event_url=self.SHORT_URL)
+                self.mock_get.reset_mock()
+                self.answer(IMAGES, slug="tournament/house-party-eight-crazy-fights", short_slug=short_slug)
+                with self.assertLogs(level="INFO") as logs:
+                    self.run_job(self.SHORT_DETAILS)
+                self.mock_get.assert_not_called()
+                self.assertEqual(self.mock_post.call_args.kwargs["json"]["variables"], {"slug": "house-party"})
+                self.assertEqual(self.saved()["event_url"],
+                                 "https://www.start.gg/tournament/house-party-eight-crazy-fights")
+                self.assertTrue(any("answered by the API" in line for line in logs.output))
+                self.assert_written_clean()
+
+    def test_a_tournament_with_another_or_no_short_slug_is_not_taken(self):
+        # The API matched some other tournament (its full slug, say): the website decides.
+        for short_slug in ("other-event", None):
+            with self.subTest(short_slug=short_slug):
+                self.set_saved(event_url=self.SHORT_URL)
+                self.redirect("/tournament/house-party-eight-crazy-fights/details")
+                self.mock_post.side_effect = [
+                    _startgg_answer({"slug": "tournament/house-party", "shortSlug": short_slug,
+                                     "startAt": _ts(2030, 1, 1), "endAt": _ts(2030, 1, 2), "images": []}),
+                    _startgg_answer({"slug": "tournament/house-party-eight-crazy-fights", "shortSlug": "house-party",
+                                     "startAt": _ts(2027, 2, 14, 15), "endAt": _ts(2027, 2, 17, 5), "images": IMAGES}),
+                ]
+                self.run_job(self.SHORT_DETAILS)
+                saved = self.saved()
+                self.assertEqual((saved["event_url"], saved["start_at"]),
+                                 ("https://www.start.gg/tournament/house-party-eight-crazy-fights", "2027-02-14T15:00:00Z"))
+                self.assertEqual(self.mock_get.call_args.args[0], "https://www.start.gg/house-party")
+
+    def test_a_mismatched_tournament_and_a_failing_website_write_nothing(self):
+        before = self.saved()
+        self.redirect(None, 404)
+        self.mock_post.return_value = _startgg_answer({"slug": "tournament/house-party", "shortSlug": "other",
+                                                       "startAt": _ts(2030, 1, 1), "endAt": _ts(2030, 1, 2)})
+        result = self.run_job(self.SHORT_DETAILS)
+        self.assertIn(worker_messages.STARTGG_NOT_A_TOURNAMENT, result["content"])
+        self.assertEqual(self.saved(), before)
 
     def test_the_api_down_is_a_failed_lookup_without_trying_the_redirect(self):
         self.mock_post.side_effect = requests.ConnectionError("down")
@@ -437,7 +471,8 @@ class TestSeries(_WorkerCase):
                                           headers={"Location": "/tournament/midweek-melting-50/details"})
 
     def test_a_short_link_gets_the_images_and_the_current_editions_dates(self):
-        self.answer(IMAGES, slug="tournament/midweek-melting-50")
+        # As the API answered on 2026-12-02 (asked "MidweekMelty", it gave shortSlug "midweekmelty").
+        self.answer(IMAGES, slug="tournament/midweek-melting-50", short_slug="midweekmelty")
         result = self.run_job(self.ONLINE_DETAILS)
 
         saved = self.saved()
