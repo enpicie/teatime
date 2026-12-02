@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 import bot
 import commands.command_map as command_map
 import utils.bot_messages as bot_messages
+import worker_messages
 from commands.models.discord_event import DiscordEvent
 from commands.models.response_message import ResponseMessage
 
@@ -133,3 +134,19 @@ class TestProcessCustomId(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestWhoToAsk(unittest.TestCase):
+    def test_messages_name_the_contact_by_handle_and_never_by_first_name(self):
+        """The bot and the worker name one contact, as a Discord handle in
+        inline code (so it pings nobody), in every message that says who to ask."""
+        self.assertEqual(bot_messages.CONTACT, "`@enpicie`")
+        self.assertEqual(worker_messages.CONTACT, bot_messages.CONTACT)
+        for message in (bot_messages.NOT_SET_UP, bot_messages.REQUIRE_ORGANIZER_ROLE,
+                        worker_messages.STARTGG_NOT_SET_UP):
+            self.assertIn("`@enpicie`", message)
+        for module in (bot_messages, worker_messages):
+            for name, value in vars(module).items():
+                if isinstance(value, str) and not name.startswith("_"):
+                    self.assertNotIn("Noah", value, name)
+

@@ -21,7 +21,10 @@ STARTGG_UNAVAILABLE = "I couldn't get an answer from start.gg"
 STARTGG_NOT_FOUND = "start.gg has no tournament at that link"
 STARTGG_NOT_A_TOURNAMENT = "that start.gg link doesn't lead to a tournament"
 STARTGG_NO_DATES = "the tournament on start.gg has no dates yet"
-STARTGG_NOT_SET_UP = "the start.gg token isn't set up yet (ask Noah)"
+# Who to ask, by Discord handle. Inline code, so it reads as a handle and pings nobody.
+# MIRROR: src/utils/bot_messages.py CONTACT — keep in sync.
+CONTACT = "`@enpicie`"
+STARTGG_NOT_SET_UP = f"the start.gg token isn't set up yet (ask {CONTACT})"
 
 # Hand-set images (event_images.py). MIRROR: src/utils/bot_messages.py IMAGE_TOO_LARGE,
 # ATTACHMENT_NOT_DISCORD, IMAGES_NOT_SET_UP — keep in sync.

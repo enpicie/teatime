@@ -6,11 +6,15 @@
 #############################
 # Error Messages           #
 #############################
+# Who to ask, by Discord handle. Inline code, so it reads as a handle and pings nobody.
+# MIRROR: jobs/deferred_worker/worker_messages.py CONTACT — keep in sync.
+CONTACT = "`@enpicie`"
+
 GENERAL_ERROR = "Something went wrong! Please try again in a moment."
-NOT_SET_UP = "Teatime isn't set up yet. Ask Noah to finish setting it up."
+NOT_SET_UP = f"Teatime isn't set up yet. Ask {CONTACT} to finish setting it up."
 REQUIRE_ORGANIZER_ROLE = (
     "Sorry! Teatime is for event organizers in the organizer server. "
-    "Ask Noah for the organizer role."
+    f"Ask {CONTACT} for the organizer role."
 )
 UNKNOWN_OPTION = "I don't know that option, so I changed nothing."
 UNKNOWN_COMMAND = "That command is no longer part of Teatime, so I did nothing. See `/help` for the commands it has."
