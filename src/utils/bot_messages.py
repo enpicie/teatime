@@ -23,8 +23,8 @@ EVENT_NOT_FOUND = (
     "Pick one from the list as you type."
 )
 NO_EVENTS = "You have no events yet. Add one with `/event-add`."
-SAVING = "Saving… getting the dates from start.gg."
-DATES_LOOKUP_FAILED = "I couldn't start the start.gg date lookup. Use Edit details and save again to retry."
+SAVING = "Saving… checking start.gg."
+LOOKUP_FAILED = "I couldn't start the start.gg lookup. Use Edit details and save again to retry."
 REMOVE_CANCELLED = "Kept it. Nothing was removed."
 ORGANIZER_REQUIRED = (
     "Online events need an organizer, so I changed nothing. "

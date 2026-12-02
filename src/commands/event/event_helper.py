@@ -154,14 +154,17 @@ def startgg_slug(link: Optional[str]) -> Optional[str]:
 
 def startgg_short_name(link: Optional[str]) -> Optional[str]:
     """The short name of a start.gg short link (https://www.start.gg/house-party,
-    with or without a page after it such as /details), or None. Only start.gg's
-    own redirect says which tournament it leads to, so the worker follows it.
-    A tournament link is not a short link."""
+    with or without /details after it), or None. Only start.gg's own redirect
+    says which tournament it leads to, so the worker follows it. A tournament
+    link is not a short link, and nor is any other start.gg page with more to
+    its path (/league/<name>/details, /user/<id>): those are kept as typed."""
     if not link or startgg_slug(link):
         return None
     parts = urlsplit(link)
-    segments = [s for s in parts.path.split("/") if s]
-    if (parts.hostname or "").lower() not in STARTGG_HOSTS or not segments or segments[0].lower() == "tournament":
+    segments = [s.lower() for s in parts.path.split("/") if s]
+    if (parts.hostname or "").lower() not in STARTGG_HOSTS or len(segments) not in (1, 2) or segments[0] == "tournament":
+        return None
+    if len(segments) == 2 and segments[1] != "details":
         return None
     short_name = segments[0].lower()
     return short_name if _STARTGG_SHORT_NAME_PATTERN.match(short_name) else None
@@ -269,7 +272,7 @@ def parse_pending(type_code: str, region_code: str, organizer_discord_id: str,
 # https://docs.discord.com/developers/reference (Message Formatting, Timestamp Styles)
 TIMESTAMP_STYLE = "f"
 
-# MIRROR: jobs/deferred_worker/startgg_dates.py describe_dates — keep in sync.
+# MIRROR: jobs/deferred_worker/startgg_lookup.py describe_dates — keep in sync.
 def describe_dates(start_at: str, end_at: Optional[str]) -> str:
     """The start, or "<start> to <end>", as Discord timestamps. A stored value
     that isn't a UTC time shows as stored."""
@@ -281,10 +284,13 @@ def describe_dates(start_at: str, end_at: Optional[str]) -> str:
 
 def saved_head(event: Event) -> str:
     """The first lines of a save reply: the event, then its organizer if it
-    has one (only online events do). The worker adds the dates to the last line."""
+    has one (only online events do). An online event's frequency ends the last
+    line; for a major or regional, the worker adds the dates there."""
     head = f"Saved: {event.name} ({REGIONS.get(event.region, event.region)}, {TYPES.get(event.event_type, event.event_type)})"
     if event.organizer_name:
         head += f"\nOrganized by {event.organizer_name}"
+    if event.event_type == ONLINE:
+        head += f" · {event.frequency}"
     return head
 
 def saved_tail(notes: List[str]) -> str:
@@ -298,12 +304,11 @@ NO_STARTGG_NOTE = (
 def describe_saved(event: Event, notes: List[str]) -> str:
     """The reply after a save that needs no start.gg lookup (events design 4.1 step 3)."""
     head = saved_head(event)
-    if event.event_type == ONLINE:
-        head += f" · {event.frequency}"
-    elif event.start_at:
-        head += f" · {describe_dates(event.start_at, event.end_at)}"
-    else:
-        notes = [NO_STARTGG_NOTE, *notes]
+    if event.event_type != ONLINE:
+        if event.start_at:
+            head += f" · {describe_dates(event.start_at, event.end_at)}"
+        else:
+            notes = [NO_STARTGG_NOTE, *notes]
     return f"{head}\n{saved_tail(notes)}"
 
 def describe_list_line(event: Event) -> str:

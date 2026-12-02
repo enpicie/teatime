@@ -20,9 +20,9 @@ class Event(SubscriptableMixin):
     An online event has `frequency` and an organizer (the person shown on the
     page); a major or regional has no organizer and has `start_at`/`end_at`,
     UTC ISO 8601 times (2027-02-14T15:00:00Z) that only ever come from start.gg.
-    A major or regional may also have `icon_url` (the square icon) and
-    `banner_url` (the wide header), links to its start.gg tournament's images,
-    likewise only ever from start.gg; an online event has neither.
+    Any event may also have `icon_url` (the square icon) and `banner_url` (the
+    wide header), links to the images of the start.gg tournament its link leads
+    to, likewise only ever from start.gg.
     """
     class Keys:
         PK_ORG_PREFIX = "ORG#"
@@ -42,7 +42,7 @@ class Event(SubscriptableMixin):
         DESCRIPTION = "description"
         EVENT_URL = "event_url"
         COMMUNITY_URL = "community_url"
-        # MIRROR: jobs/deferred_worker/startgg_dates.py IMAGE_FIELDS — keep in sync.
+        # MIRROR: jobs/deferred_worker/startgg_lookup.py IMAGE_FIELDS — keep in sync.
         ICON_URL = "icon_url"
         BANNER_URL = "banner_url"
         CREATED_AT = "created_at"

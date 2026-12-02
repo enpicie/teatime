@@ -2,13 +2,14 @@
 GENERAL_ERROR = "Something went wrong! Please try again in a moment."
 
 EVENT_CHANGED = (
-    "That event was removed, or its link changed, while I was getting the dates, "
+    "That event was removed, or its link or type changed, while I was checking start.gg, "
     "so I changed nothing. Use /event-list to see where it stands."
 )
 NO_DATES = (
     "No dates: {reason}. It won't show on the events page until it has them; "
     "use Edit details to check the link and save again."
 )
+NO_IMAGES = "I couldn't get its images from start.gg: {reason}. Save again to retry."
 DATES_KEPT = (
     "I couldn't check start.gg for changes: {reason}. "
     "I kept the dates it had; save again to retry."

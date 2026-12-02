@@ -1,11 +1,17 @@
-"""Worker half of saving a major or regional: read its dates and images from
-start.gg and write them to the event, then edit the "Saving…" reply into the
-result.
+"""Worker half of saving an event with a start.gg link: find the tournament the
+link leads to, write what the event takes from it, then edit the "Saving…"
+reply into the result.
+
+Every start.gg link takes the same path, whatever the event's type; only what
+is written differs. Any event gets the tournament's images. A major or regional
+also gets its dates, and a short link on one becomes the tournament's own link.
+An online event keeps its link, so a series' short link keeps leading to its
+newest edition, and has no dates.
 
 The bot has already saved the event and checked the caller's access; `details`
-(src/commands/event/event_commands.py) names the event, carries the reply text
-around the dates, and the dates the event already had, if any. Images never
-reach the reply.
+(src/commands/event/event_commands.py) names the event and its type, carries
+the reply text around the dates, and the dates the event already had, if any.
+Images never reach the reply.
 """
 import logging
 from datetime import datetime, timezone
@@ -53,21 +59,25 @@ def describe_dates(start_at: str, end_at: Optional[str]) -> str:
     return when(start_at)
 
 
+# MIRROR: src/database/models/event.py ONLINE — keep in sync.
+ONLINE = "online"
+
 # The image fields the lookup writes, each from its start.gg image.
 # MIRROR: src/database/models/event.py Event.Keys ICON_URL, BANNER_URL — keep in sync.
 IMAGE_FIELDS = ("icon_url", "banner_url")
 
 
-def _update(tournament: startgg_api.Tournament, tournament_url: Optional[str] = None) -> tuple[str, dict]:
-    """(UpdateExpression, values) that set the dates and each image the
-    tournament has, remove each image it lacks, and, for a short link, set
-    the event link to the tournament's own."""
-    values = {":start": tournament.start_at, ":end": tournament.end_at}
-    sets = ["start_at = :start", "end_at = :end", "updated_at = :now"]
+def _update(tournament: startgg_api.Tournament, dated: bool, tournament_url: Optional[str]) -> tuple[str, dict]:
+    """(UpdateExpression, values) that set each image the tournament has and
+    remove each it lacks; for a dated event, set the dates; and, when given,
+    set the event link to the tournament's own."""
+    sets, removes, values = ["updated_at = :now"], [], {}
+    if dated:
+        sets += ["start_at = :start", "end_at = :end"]
+        values.update({":start": tournament.start_at, ":end": tournament.end_at})
     if tournament_url:
         sets.append("event_url = :tournament_url")
         values[":tournament_url"] = tournament_url
-    removes = []
     for name in IMAGE_FIELDS:
         url = getattr(tournament, name)
         if url:
@@ -81,9 +91,12 @@ def _update(tournament: startgg_api.Tournament, tournament_url: Optional[str] = 
     return expression, values
 
 
-def _failed_lookup_reply(details: dict, reason: str) -> dict:
+def _failed_lookup_reply(details: dict, dated: bool, reason: str) -> dict:
     """The reply when start.gg gave nothing: the event keeps what it had."""
     head, tail, components = details["head"], details["tail"], details["components"]
+    if not dated:
+        note = worker_messages.NO_IMAGES.format(reason=reason)
+        return {"content": f"{head}\n{note}\n{tail}", "components": components}
     if details.get("start_at"):
         kept = describe_dates(details["start_at"], details.get("end_at"))
         note = worker_messages.DATES_KEPT.format(reason=reason)
@@ -92,39 +105,44 @@ def _failed_lookup_reply(details: dict, reason: str) -> dict:
     return {"content": f"{head}\n{no_dates}\n{tail}", "components": components}
 
 
-def handle_startgg_dates(details: dict, aws_services: AWSServices) -> dict:
+def handle_startgg_lookup(details: dict, aws_services: AWSServices) -> dict:
     head, tail, components = details["head"], details["tail"], details["components"]
-    # A short link becomes the tournament's own link in the same write.
-    tournament_url = None
+    # Jobs queued before the type was sent were all majors or regionals.
+    dated = details.get("event_type") != ONLINE
     try:
-        slug = details.get("slug")
-        if not slug:
-            slug = startgg_api.resolve_short_name(details.get("short_name"))
-            tournament_url = startgg_api.STARTGG_TOURNAMENT_URL.format(slug=slug)
-        tournament = startgg_api.get_tournament(slug)
+        tournament = startgg_api.find_tournament(details.get("slug"), details.get("short_name"))
+        if dated and tournament.start_at is None:
+            raise startgg_api.StartggLookupError(worker_messages.STARTGG_NO_DATES)
     except startgg_api.StartggLookupError as e:
-        logger.info(f"[startgg_dates] lookup failed event={details['event_id']}: {e}")
-        return _failed_lookup_reply(details, str(e))
+        logger.info(f"[startgg_lookup] lookup failed event={details['event_id']}: {e}")
+        return _failed_lookup_reply(details, dated, str(e))
 
-    expression, values = _update(tournament, tournament_url)
+    # A short link on a major or regional becomes the tournament's own link.
+    relink = dated and not details.get("slug")
+    tournament_url = startgg_api.STARTGG_TOURNAMENT_URL.format(slug=tournament.slug) if relink else None
+    expression, values = _update(tournament, dated, tournament_url)
     try:
         aws_services.dynamodb_table.update_item(
             Key={"PK": PK_ORG_PREFIX + details["owner_id"], "SK": SK_EVENT_PREFIX + details["event_id"]},
             UpdateExpression=expression,
-            # Only the event this lookup was for: still there, still on this link.
-            ConditionExpression="attribute_exists(PK) AND event_url = :url",
+            # Only the event this lookup was for: still there, on this link,
+            # and still dated or still online.
+            ConditionExpression=f"attribute_exists(PK) AND event_url = :url AND #type {'<>' if dated else '='} :online",
+            ExpressionAttributeNames={"#type": "type"},
             ExpressionAttributeValues={
                 **values,
                 ":now": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 ":url": details["event_url"],
+                ":online": ONLINE,
             },
         )
     except ClientError as e:
         if e.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
             raise
-        logger.info(f"[startgg_dates] event changed or removed event={details['event_id']}")
+        logger.info(f"[startgg_lookup] event changed or removed event={details['event_id']}")
         return {"content": worker_messages.EVENT_CHANGED}
 
-    logger.info(f"[startgg_dates] saved dates and images event={details['event_id']}")
-    return {"content": f"{head} · {describe_dates(tournament.start_at, tournament.end_at)}\n{tail}",
-            "components": components}
+    logger.info(f"[startgg_lookup] saved event={details['event_id']} dated={dated}")
+    if dated:
+        head += f" · {describe_dates(tournament.start_at, tournament.end_at)}"
+    return {"content": f"{head}\n{tail}", "components": components}

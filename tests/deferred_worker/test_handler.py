@@ -37,8 +37,8 @@ class TestDeferredWorkerHandler(unittest.TestCase):
 
     def test_known_job_gets_its_details_and_edits_the_reply_with_the_result(self):
         job = Mock(return_value={"content": "done", "components": [{"type": 1}]})
-        with patch.dict(worker_handler._COMMAND_HANDLERS, {"startgg-dates": job}):
-            worker_handler.handler(_sqs_event("startgg-dates", {"slug": "evo"}), Mock())
+        with patch.dict(worker_handler._COMMAND_HANDLERS, {"startgg-lookup": job}):
+            worker_handler.handler(_sqs_event("startgg-lookup", {"slug": "evo"}), Mock())
 
         job.assert_called_once_with({"slug": "evo"}, self.services)
         self.mock_edit.assert_called_once_with("999", "interaction-token", content="done", components=[{"type": 1}])
@@ -49,8 +49,8 @@ class TestDeferredWorkerHandler(unittest.TestCase):
 
     def test_handler_exception_answers_with_general_error_instead_of_raising(self):
         # Raising would make SQS redeliver and re-run the job.
-        with patch.dict(worker_handler._COMMAND_HANDLERS, {"startgg-dates": Mock(side_effect=RuntimeError("boom"))}):
-            worker_handler.handler(_sqs_event("startgg-dates"), Mock())
+        with patch.dict(worker_handler._COMMAND_HANDLERS, {"startgg-lookup": Mock(side_effect=RuntimeError("boom"))}):
+            worker_handler.handler(_sqs_event("startgg-lookup"), Mock())
         self.assertEqual(self.mock_edit.call_args.kwargs, {"content": worker_messages.GENERAL_ERROR})
 
 

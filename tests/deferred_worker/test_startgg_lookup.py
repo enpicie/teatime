@@ -1,4 +1,4 @@
-"""The worker half of saving a major or regional: start.gg is mocked at
+"""The worker half of saving an event with a start.gg link: start.gg is mocked at
 requests.post, DynamoDB and Secrets Manager are moto. No network."""
 import unittest
 from datetime import datetime, timezone
@@ -8,14 +8,14 @@ import boto3
 import requests
 from moto import mock_aws
 
-import startgg_dates
+import startgg_lookup
 import worker_messages
 import worker_startgg_api
 
 ORG, EVENT_ID = "d100000000000000001", "k7q2mz"
 URL = "https://www.start.gg/tournament/frosty-faustings-xix-2027"
 DETAILS = {
-    "owner_id": ORG, "event_id": EVENT_ID, "event_url": URL, "slug": "frosty-faustings-xix-2027",
+    "owner_id": ORG, "event_id": EVENT_ID, "event_type": "major", "event_url": URL, "slug": "frosty-faustings-xix-2027",
     "head": "Saved: Frosty Faustings XIX (North America, Major)",
     "tail": "It's on the events page: https://<site>/events/",
     "components": [{"type": 1, "components": [{"type": 2, "custom_id": f"event-details|{ORG}|{EVENT_ID}"}]}],
@@ -76,7 +76,7 @@ class _WorkerCase(unittest.TestCase):
         self.addCleanup(get_patcher.stop)
 
     def run_job(self, details=None):
-        return startgg_dates.handle_startgg_dates(details or DETAILS, _AWSServices(self.table))
+        return startgg_lookup.handle_startgg_lookup(details or DETAILS, _AWSServices(self.table))
 
     def saved(self):
         return self.table.get_item(Key={"PK": f"ORG#{ORG}", "SK": f"EVENT#{EVENT_ID}"}).get("Item")
@@ -85,8 +85,9 @@ class _WorkerCase(unittest.TestCase):
         return {"PK": f"ORG#{ORG}", "SK": f"EVENT#{EVENT_ID}"}
 
     def set_saved(self, **values):
-        names = ", ".join(f"{k} = :{k}" for k in values)
+        names = ", ".join(f"#{k} = :{k}" for k in values)
         self.table.update_item(Key=self.key(), UpdateExpression=f"SET {names}",
+                               ExpressionAttributeNames={f"#{k}": k for k in values},
                                ExpressionAttributeValues={f":{k}": v for k, v in values.items()})
 
     def answer(self, images):
@@ -368,6 +369,69 @@ class TestShortLinks(_WorkerCase):
         saved = self.saved()
         self.assertEqual(saved["event_url"], "https://www.start.gg/tournament/evo-2027")
         self.assertNotIn("start_at", saved)
+
+
+class TestOnlineEvents(_WorkerCase):
+    """An online event takes the same lookup and keeps only the images: no
+    dates, and its link stays as saved."""
+    SHORT_URL = "https://www.start.gg/midweekmelty"
+    HEAD = "Saved: Midweek Melting (North America, Online)\nOrganized by enpicie · Biweekly"
+    ONLINE_DETAILS = {**DETAILS, "event_type": "online", "event_url": SHORT_URL, "slug": None,
+                      "short_name": "midweekmelty", "head": HEAD}
+
+    def setUp(self):
+        super().setUp()
+        self.set_saved(type="online", event_url=self.SHORT_URL)
+        self.mock_get.return_value = Mock(status_code=307,
+                                          headers={"Location": "/tournament/midweek-melting-50/details"})
+
+    def test_a_short_link_gets_the_images_and_keeps_its_link_and_no_dates(self):
+        self.answer(IMAGES)
+        result = self.run_job(self.ONLINE_DETAILS)
+
+        saved = self.saved()
+        self.assertEqual((saved["icon_url"], saved["banner_url"]), (ICON, BANNER))
+        self.assertEqual(saved["event_url"], self.SHORT_URL)
+        for absent in ("start_at", "end_at"):
+            self.assertNotIn(absent, saved)
+        self.assertEqual(result, {"content": f"{self.HEAD}\n{DETAILS['tail']}", "components": DETAILS["components"]})
+        self.assertEqual(self.mock_post.call_args.kwargs["json"]["variables"], {"slug": "midweek-melting-50"})
+
+    def test_a_tournament_with_no_dates_still_gives_its_images(self):
+        self.mock_post.return_value = _startgg_answer({"startAt": None, "endAt": None, "images": IMAGES})
+        self.run_job(self.ONLINE_DETAILS)
+        self.assertEqual((self.saved()["icon_url"], self.saved()["banner_url"]), (ICON, BANNER))
+
+    def test_a_tournament_link_gets_the_images(self):
+        self.set_saved(event_url=URL)
+        self.answer(IMAGES)
+        self.run_job({**self.ONLINE_DETAILS, "event_url": URL, "slug": "frosty-faustings-xix-2027", "short_name": None})
+        saved = self.saved()
+        self.assertEqual((saved["icon_url"], saved["event_url"]), (ICON, URL))
+        self.mock_get.assert_not_called()
+
+    def test_a_failed_lookup_keeps_the_images_and_says_why(self):
+        self.set_saved(icon_url=OLD_ICON)
+        self.mock_post.return_value = _startgg_answer(None)
+        result = self.run_job(self.ONLINE_DETAILS)
+        self.assertEqual(self.saved()["icon_url"], OLD_ICON)
+        self.assertEqual(result["content"], f"{self.HEAD}\n"
+                         f"{worker_messages.NO_IMAGES.format(reason=worker_messages.STARTGG_NOT_FOUND)}\n"
+                         f"{DETAILS['tail']}")
+
+    def test_an_event_whose_type_changed_meanwhile_is_left_alone(self):
+        self.answer(IMAGES)
+        self.set_saved(type="major")
+        self.assertEqual(self.run_job(self.ONLINE_DETAILS), {"content": worker_messages.EVENT_CHANGED})
+        self.assertNotIn("icon_url", self.saved())
+
+    def test_a_dated_lookup_for_an_event_now_online_writes_no_dates(self):
+        self.set_saved(event_url=URL)
+        self.answer(IMAGES)
+        self.assertEqual(self.run_job(), {"content": worker_messages.EVENT_CHANGED})
+        saved = self.saved()
+        for absent in ("start_at", "icon_url"):
+            self.assertNotIn(absent, saved)
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ import time
 import worker_aws_client as aws_client
 import worker_messages
 import discord_followup
-import startgg_dates
+import startgg_lookup
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -13,9 +13,9 @@ logger.setLevel(logging.INFO)
 # Every job whose work cannot finish inside Discord's 3-second interaction
 # deadline. The bot Lambda answers with a placeholder and enqueues here
 # (src/utils/deferred_dispatch.py); the key is the command_name it dispatched.
-# MIRROR: src/commands/event/event_commands.py STARTGG_DATES_JOB — keep in sync.
+# MIRROR: src/commands/event/event_commands.py STARTGG_LOOKUP_JOB — keep in sync.
 _COMMAND_HANDLERS = {
-    "startgg-dates": startgg_dates.handle_startgg_dates,
+    "startgg-lookup": startgg_lookup.handle_startgg_lookup,
 }
 
 

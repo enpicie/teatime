@@ -1,4 +1,6 @@
-"""Reads a tournament's dates and images from start.gg's GraphQL API.
+"""Finds the tournament a start.gg link leads to and reads its dates and
+images from start.gg's GraphQL API. Every start.gg link, of any event type,
+goes through find_tournament.
 
 The token comes from Secrets Manager by name (STARTGG_SECRET_NAME), as Adomi
 reads it (adomi-san-bot src/commands/event/startgg/startgg_api.py).
@@ -62,16 +64,18 @@ _IMAGE_URL_CHARS = re.compile(r"[!-\[\]-~]+")
 
 @dataclass
 class Tournament:
-    """What the lookup gives an event. Times are UTC ISO 8601; an image the
-    tournament lacks, or whose link isn't allowed, is None."""
-    start_at: str
-    end_at: str
+    """What the lookup gives an event. Times are UTC ISO 8601, both None when
+    start.gg has no usable start; an image the tournament lacks, or whose link
+    isn't allowed, is None."""
+    slug: str
+    start_at: Optional[str] = None
+    end_at: Optional[str] = None
     icon_url: Optional[str] = None
     banner_url: Optional[str] = None
 
 
 class StartggLookupError(Exception):
-    """The dates couldn't be read. The message says why, for the user."""
+    """No tournament could be read. The message says why, for the user."""
 
 
 _startgg_api_token: str | None = None
@@ -132,7 +136,7 @@ def _image_urls(images: object) -> dict[str, str | None]:
     return {image_type: _image_url(url) for image_type, url in first.items()}
 
 
-def resolve_short_name(short_name: str) -> str:
+def _resolve_short_name(short_name: object) -> str:
     """The tournament slug a start.gg short link leads to, read from the
     website's redirect. Raises StartggLookupError with the reason."""
     if not isinstance(short_name, str) or not _STARTGG_SHORT_NAME_PATTERN.match(short_name):
@@ -159,11 +163,18 @@ def resolve_short_name(short_name: str) -> str:
     return segments[1]
 
 
-def get_tournament(slug: str) -> Tournament:
+def find_tournament(slug: Optional[str], short_name: Optional[str]) -> Tournament:
+    """The tournament a start.gg link leads to: by its slug, or, for a short
+    link, by the slug start.gg's redirect gives. Raises StartggLookupError with
+    the reason."""
+    return _get_tournament(slug or _resolve_short_name(short_name))
+
+
+def _get_tournament(slug: str) -> Tournament:
     """The tournament's dates and images. start_at and end_at come straight
     from start.gg's startAt and endAt; with no usable endAt, or one before the
-    start, end_at is start_at. Images never fail the lookup.
-    Raises StartggLookupError with the reason."""
+    start, end_at is start_at. Neither missing dates nor images fail the lookup:
+    the caller decides what it needs."""
     headers = {"Authorization": f"Bearer {_get_startgg_api_token()}"}
     logger.info(f"[startgg] POST tournament slug={slug!r}")
     try:
@@ -185,14 +196,13 @@ def get_tournament(slug: str) -> Tournament:
     if not tournament:
         raise StartggLookupError(worker_messages.STARTGG_NOT_FOUND)
     start_at = _to_utc(tournament.get("startAt"))
-    if start_at is None:
-        raise StartggLookupError(worker_messages.STARTGG_NO_DATES)
     end_at = _to_utc(tournament.get("endAt"))
     images = _image_urls(tournament.get("images"))
     return Tournament(
+        slug=slug,
         start_at=start_at,
         # Same format throughout, so the strings compare as the times do.
-        end_at=max(start_at, end_at or start_at),
+        end_at=max(start_at, end_at or start_at) if start_at else None,
         icon_url=images.get(ICON_IMAGE_TYPE),
         banner_url=images.get(BANNER_IMAGE_TYPE),
     )

@@ -97,6 +97,14 @@ class TestLinks(unittest.TestCase):
             with self.subTest(url=url):
                 self.assertIsNone(event_helper.startgg_short_name(url))
 
+    def test_other_start_gg_pages_are_kept_as_typed(self):
+        # A league, hub or user page has more to its path than a short link.
+        for url in ("https://www.start.gg/league/melty-league/details", "https://www.start.gg/hub/melty",
+                    "https://www.start.gg/user/abc123", "https://www.start.gg/house-party/register"):
+            with self.subTest(url=url):
+                self.assertIsNone(event_helper.startgg_short_name(url))
+                self.assertEqual(event_helper.normalize_event_url(url), url)
+
 
 class TestTextFields(unittest.TestCase):
     def test_caps_are_the_designs(self):

@@ -162,10 +162,11 @@ regional drops its organizer. The form
 |---|---|
 | Event name *, Frequency *, Description, Event link, Community link | Event name *, Event link * (a start.gg tournament), Description, Community link |
 
-A major's or regional's dates are never typed: Teatime reads its start and end
-times from its start.gg tournament, on add and on every save, and stores them
-in UTC. The same lookup stores links to the tournament's images, kept for the
-events page and never shown in replies: start.gg's `profile` image becomes
+Every event whose link is a start.gg tournament or short link goes through
+one start.gg lookup, on add and on every save. A major's or regional's dates
+are never typed: the lookup reads its start and end times from the tournament
+and stores them in UTC. For every type, it also stores links to the
+tournament's images, kept for the events page and never shown in replies: start.gg's `profile` image becomes
 `icon_url` and its `banner` image `banner_url` (the first of each), only when
 the link is `https` on `images.start.gg` exactly, at most 2000 characters, with
 no login or port. An image the tournament no longer has is removed. A failed
@@ -176,15 +177,18 @@ Timestamp Styles). The reply says
 "Saving…" and the [deferred worker](#deferred-work) edits it into the result.
 A link that isn't a start.gg tournament, or a failed lookup on an event with no
 dates yet, saves the event without dates (the page leaves it off) and the reply
-says why. Changing the link, or switching to online, clears the dates and
-images. A start.gg link
+says why. Changing the link clears the dates and images; switching to online
+clears the dates. An online event gets only the images: it keeps its link as
+saved, so a series' short link keeps leading to its newest edition. A start.gg link
 is stored as `https://www.start.gg/tournament/<slug>`; anything after the slug
 is dropped. A start.gg short link (`https://www.start.gg/house-party`, with or
 without `/details`) works too: start.gg's API can't look one up, so the worker
 reads the redirect start.gg's website gives for it
-(`/tournament/<slug>/details`) and stores the tournament's own link along with
-the dates. A short link that doesn't lead to a tournament gets no dates, and
-the reply says so. Every save replies with an **Edit details** button that reopens
+(`/tournament/<slug>/details`); on a major or regional it stores the
+tournament's own link along with the dates. Only a one-part path is a short
+link: other start.gg pages (`/league/<name>/details`, `/user/<id>`) are kept as
+typed and get no lookup. A short link that doesn't lead to a tournament gets no
+dates or images, and the reply says so. Every save replies with an **Edit details** button that reopens
 the form.
 
 Access, checked on every command, button and form:
@@ -217,8 +221,9 @@ An event has `event_id`, `owner_id` (who posted it), `type`, `region`, `name`,
 then `organizer_discord_id`, `organizer_name` and `frequency` (online) or
 `start_at` and `end_at` (major, regional; UTC ISO 8601 such as `2027-02-14T15:00:00Z`, straight
 from start.gg's `startAt` and `endAt`; with no `endAt`, `end_at` is `start_at`)
-and optional `icon_url` and `banner_url` (major, regional; links to the start.gg
-tournament's `profile` and `banner` images, stored only when there is one),
+and optional `icon_url` and `banner_url` (any type; links to the `profile` and
+`banner` images of the start.gg tournament its link leads to, stored only when
+there is one),
 and optional `description`,
 `event_url` and `community_url`, plus `created_at` and `updated_at`
 ([models/event.py](./src/database/models/event.py)).
@@ -240,16 +245,18 @@ does.
 ## Deferred work
 
 Discord drops any reply that takes longer than **3 seconds**, and a start.gg
-lookup can take longer. So saving a major or regional is split in two:
+lookup can take longer. So saving an event with a start.gg link is split in two:
 
 1. **Bot Lambda:** check access and the form, save the event (keeping its dates
-   and images unless the link changed), call `deferred_dispatch.dispatch("startgg-dates", event, aws_services, details)`,
+   and images unless the link changed), call `deferred_dispatch.dispatch("startgg-lookup", event, aws_services, details)`,
    and reply "Saving…".
 2. **Worker Lambda** ([jobs/deferred_worker/](./jobs/deferred_worker/)): SQS
-   triggers it with the interaction and the details. It reads the tournament's
-   dates and images from start.gg (token from the Secrets Manager secret named by
-   `STARTGG_SECRET_NAME`), writes them in one update only if the event still
-   exists with the same link, and edits the "Saving…" reply into the result.
+   triggers it with the interaction and the details. It finds the tournament
+   the link leads to and reads its dates and images from start.gg (token from
+   the Secrets Manager secret named by `STARTGG_SECRET_NAME`), writes the images
+   (and, for a major or regional, the dates) in one update only if the event
+   still exists with the same link and is still dated or still online, and edits
+   the "Saving…" reply into the result.
 
 The edit is authenticated by the interaction's own token, which is valid for
 15 minutes, so the worker doesn't need the bot token. The worker is packaged

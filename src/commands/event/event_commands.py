@@ -1,10 +1,10 @@
 """The event commands, their modals and their buttons (events design 4.1).
 
 Each handler is the same short flow: the role check, the ownership check where
-an event is named, the input rules, then one DynamoDB read or write. A major
-or regional with a start.gg link also hands the lookup of its dates and images
-to the deferred worker on every save, which edits the "Saving…" reply into the
-result.
+an event is named, the input rules, then one DynamoDB read or write. Any event
+with a start.gg link also hands a lookup to the deferred worker on every save,
+which edits the "Saving…" reply into the result: a major or regional gets its
+dates and images, an online event its images only.
 
 An online event has an organizer, the person the page shows; a major or
 regional has none. The organizer is shown only and gives no rights: the
@@ -26,9 +26,9 @@ from commands.models.response_message import ResponseMessage
 from utils.permissions_helper import BotConfig
 from database.models.event import DATED_TYPES, ONLINE, Event
 
-# The deferred worker's job name for the start.gg date lookup.
+# The deferred worker's job name for the start.gg lookup.
 # MIRROR: jobs/deferred_worker/handler.py _COMMAND_HANDLERS key — keep in sync.
-STARTGG_DATES_JOB = "startgg-dates"
+STARTGG_LOOKUP_JOB = "startgg-lookup"
 _DISCORD_MESSAGE_MAX = 2000
 
 
@@ -77,18 +77,21 @@ def _saved_reply(saved: Event, notes: list) -> ResponseMessage:
     )
 
 def _needs_lookup(saved: Event) -> bool:
-    """A major or regional whose link is a start.gg tournament or short link."""
-    return saved.event_type in DATED_TYPES and bool(
-        event_helper.startgg_slug(saved.event_url) or event_helper.startgg_short_name(saved.event_url))
+    """Any event whose link is a start.gg tournament or short link."""
+    return bool(event_helper.startgg_slug(saved.event_url) or event_helper.startgg_short_name(saved.event_url))
 
 def _reply_after_save(event: DiscordEvent, aws_services: AWSServices, saved: Event, notes: list) -> ResponseMessage:
-    """Reply now, or hand the start.gg lookup (dates and images) to the
-    deferred worker and reply "Saving…" for it to edit."""
+    """Reply now, or hand the start.gg lookup (a major or regional's dates and
+    images, an online event's images) to the deferred worker and reply
+    "Saving…" for it to edit."""
     if not _needs_lookup(saved):
         return _saved_reply(saved, notes)
     details = {
         "owner_id": saved.owner_id,
         "event_id": saved.event_id,
+        # The worker writes only to an event still of this type: dates for a
+        # major or regional, images only for an online event.
+        "event_type": saved.event_type,
         "event_url": saved.event_url,
         "slug": event_helper.startgg_slug(saved.event_url),
         # Set when the link is a short link: the worker finds the slug first.
@@ -101,10 +104,10 @@ def _reply_after_save(event: DiscordEvent, aws_services: AWSServices, saved: Eve
         "end_at": saved.end_at,
     }
     try:
-        deferred_dispatch.dispatch(STARTGG_DATES_JOB, event, aws_services, details)
+        deferred_dispatch.dispatch(STARTGG_LOOKUP_JOB, event, aws_services, details)
     except Exception as e:
         print(f"[event] deferred dispatch failed: {type(e).__name__}: {e}")
-        return _saved_reply(saved, [bot_messages.DATES_LOOKUP_FAILED, *notes])
+        return _saved_reply(saved, [bot_messages.LOOKUP_FAILED, *notes])
     return ResponseMessage(content=bot_messages.SAVING)
 
 
@@ -211,10 +214,10 @@ def submit_new(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessag
 
 def submit_edit(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage:
     """The edit modal: saves the fields and any new type, region or organizer.
-    A major or regional keeps no organizer. A major or regional with a start.gg
-    link gets its dates and images from start.gg again on every save; one whose
-    link changed, or that was online, has none until then. An online event has
-    neither."""
+    A major or regional keeps no organizer. Any event with a start.gg link gets
+    its images from start.gg again on every save, and a major or regional its
+    dates. A changed link clears both until then; a major or regional that was
+    online has no dates until then; an online event has none."""
     config = permissions_helper.verify_organizer_or_fail(event)
     if isinstance(config, ResponseMessage):
         return config
@@ -234,7 +237,9 @@ def submit_edit(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessa
     for key, value in fields.items():
         setattr(saved, key, value)
     if event_type == ONLINE or link_changed or not type_was_dated:
-        saved.start_at = saved.end_at = saved.icon_url = saved.banner_url = None
+        saved.start_at = saved.end_at = None
+    if link_changed:
+        saved.icon_url = saved.banner_url = None
     if event_type != ONLINE:
         saved.frequency = None
     saved.updated_at = _timestamp()

@@ -32,7 +32,7 @@ IMAGE_FIELDS = ("icon_url", "banner_url")
 
 ONLINE_DETAILS = {"name": "Melty Mondays", "frequency": "Every Monday",
                   "description": "Weekly netplay bracket, all levels welcome.",
-                  "event_url": "https://www.start.gg/tournament/melty-mondays",
+                  "event_url": "https://challonge.com/melty-mondays",
                   "community_url": "https://discord.gg/example"}
 MAJOR_DETAILS = {"name": "Frosty Faustings XIX",
                  "event_url": "https://www.start.gg/tournament/frosty-faustings-xix-2027/details",
@@ -192,6 +192,30 @@ class TestAddOnline(EventTestCase):
         self.assertEqual(edit_button["custom_id"], f"event-details|d{ORGANIZER}|{saved['event_id']}")
         self.assertEqual(self.queued(), [])
 
+    def test_an_online_event_with_a_start_gg_link_looks_up_its_images(self):
+        for link, slug, short_name in (("https://start.gg/tournament/Melty-Mondays/details", "melty-mondays", None),
+                                       ("https://www.start.gg/midweekmelty", None, "midweekmelty")):
+            with self.subTest(link=link):
+                self.queue.purge()
+                response = self.add(details={**ONLINE_DETAILS, "event_url": link})
+                self.assertEqual(response["data"]["content"], bot_messages.SAVING)
+                [job] = self.queued()
+                details = job["details"]
+                self.assertEqual(job["command_name"], "startgg-lookup")
+                self.assertEqual((details["event_type"], details["slug"], details["short_name"]),
+                                 ("online", slug, short_name))
+                # The reply the worker finishes already carries the frequency.
+                self.assertEqual(details["head"],
+                                 "Saved: Melty Mondays (North America, Online)\nOrganized by Melty NA · Every Monday")
+
+    def test_an_online_event_with_another_link_replies_at_once(self):
+        for link in ("https://challonge.com/melty-mondays", "https://www.start.gg/league/melty-league/details", ""):
+            with self.subTest(link=link):
+                self.queue.purge()
+                response = self.add(details={**ONLINE_DETAILS, "event_url": link})
+                self.assertIn("Organized by Melty NA · Every Monday", response["data"]["content"])
+                self.assertEqual(self.queued(), [])
+
     def test_online_modal_has_the_five_design_fields(self):
         modal = self.run_command("event-add", {"type": "online", "region": "emea"}, organizer=NAMED)
         self.assertEqual(modal["data"]["title"], "New online event")
@@ -325,7 +349,7 @@ class TestAddDated(EventTestCase):
             self.assertNotIn(absent, saved)
 
         [job] = self.queued()
-        self.assertEqual(job["command_name"], "startgg-dates")
+        self.assertEqual(job["command_name"], "startgg-lookup")
         self.assertEqual(job["event_body"]["token"], "interaction-token")
         details = job["details"]
         self.assertEqual((details["owner_id"], details["event_id"]), (f"d{ORGANIZER}", saved["event_id"]))
@@ -391,7 +415,7 @@ class TestAddDated(EventTestCase):
     def test_failed_dispatch_still_answers_with_the_saved_event(self):
         with patch.object(event_commands.deferred_dispatch, "dispatch", side_effect=RuntimeError("sqs down")):
             response = self.add("major")
-        self.assertIn(bot_messages.DATES_LOOKUP_FAILED, response["data"]["content"])
+        self.assertIn(bot_messages.LOOKUP_FAILED, response["data"]["content"])
         self.assertEqual(len(self.events()), 1)
 
 
@@ -567,7 +591,21 @@ class TestEdit(EventTestCase):
         for absent in ORGANIZER_FIELDS:
             self.assertNotIn(absent, saved)
 
-    def test_changing_major_to_online_drops_the_dates_and_images(self):
+    def test_changing_major_to_online_on_the_same_link_drops_the_dates_and_looks_up_images_only(self):
+        self._major_with_dates()
+        _, response = self.edit({"type": "online"}, {**ONLINE_DETAILS, "event_url": MAJOR_DETAILS["event_url"]},
+                                organizer=NAMED)
+        self.assertEqual(response["data"]["content"], bot_messages.SAVING)
+        [saved] = self.events()
+        for absent in ("start_at", "end_at"):
+            self.assertNotIn(absent, saved)
+        # The images are the link's, which didn't change.
+        self.assertEqual((saved["icon_url"], saved["banner_url"]), (ICON, BANNER))
+        [job] = self.queued()
+        self.assertEqual(job["details"]["event_type"], "online")
+        self.assertEqual(job["details"]["slug"], "frosty-faustings-xix-2027")
+
+    def test_changing_major_to_online_on_another_link_drops_the_dates_and_images(self):
         self._major_with_dates()
         modal, response = self.edit({"type": "online"}, ONLINE_DETAILS, organizer=NAMED)
         self.assertEqual(modal["data"]["title"], "Edit online event")
