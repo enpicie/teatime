@@ -13,6 +13,7 @@ REQUIRE_ORGANIZER_ROLE = (
     "Ask Noah for the organizer role."
 )
 UNKNOWN_OPTION = "I don't know that option, so I changed nothing."
+UNKNOWN_COMMAND = "That command is no longer part of Teatime, so I did nothing. See `/help` for the commands it has."
 STALE_INTERACTION = "That button or form has expired, so I changed nothing. Run the command again."
 PICK_FROM_LIST = "Pick a {option} from the list, so I changed nothing."
 
@@ -33,7 +34,7 @@ NAME_TOO_LONG_FOR_FORM = (
 )
 NOT_MIGRATED = (
     "That event was saved before series, games and organizers, so I can't edit it, and I changed nothing. "
-    "Ask Noah to update it, or remove it with `/event-remove`."
+    "Ask an admin to update it, or remove it with `/event-remove`."
 )
 USE_SERIES_EDIT = "That's an online series, so I changed nothing. Edit it with `/series-edit`."
 USE_EVENT_EDIT = "That's an event, not a series, so I changed nothing. Edit it with `/event-edit`."

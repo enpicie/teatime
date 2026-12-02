@@ -1,5 +1,7 @@
 """The worker half of saving an event with a start.gg link: start.gg is mocked at
-requests.post, DynamoDB and Secrets Manager are moto. No network."""
+requests.post, DynamoDB and Secrets Manager are moto. No network. Where the
+worker writes a record, the record invariant is checked on the result (the
+test, not the worker, imports it from src/)."""
 import unittest
 from datetime import datetime, timezone
 from unittest.mock import Mock, patch
@@ -10,6 +12,7 @@ from moto import mock_aws
 
 import startgg_lookup
 import worker_messages
+import tests.record_invariant as record_invariant
 import worker_startgg_api
 
 ORG, EVENT_ID = "d100000000000000001", "k7q2mz"
@@ -61,9 +64,12 @@ class _WorkerCase(unittest.TestCase):
             AttributeDefinitions=[{"AttributeName": "PK", "AttributeType": "S"}, {"AttributeName": "SK", "AttributeType": "S"}],
             BillingMode="PAY_PER_REQUEST",
         )
+        # A clean major, as the bot saves one (docs/events-design.md, section 2.7).
         self.table.put_item(Item={"PK": f"ORG#{ORG}", "SK": f"EVENT#{EVENT_ID}", "event_id": EVENT_ID,
-                                  "owner_id": ORG, "kind": "standalone", "type": "major",
-                                  "name": "Frosty Faustings XIX", "event_url": URL})
+                                  "owner_id": ORG, "kind": "standalone", "type": "major", "games": ["aacc"],
+                                  "region": "north-america", "name": "Frosty Faustings XIX", "event_url": URL,
+                                  "organizer_discord_id": ORG[1:], "organizer_name": "Melty NA",
+                                  "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"})
         boto3.client("secretsmanager", region_name="us-east-1").create_secret(
             Name="test-startgg-secret", SecretString="startgg-test-token")
         # The token and client are cached per Lambda container; start each test cold.
@@ -86,6 +92,9 @@ class _WorkerCase(unittest.TestCase):
 
     def key(self):
         return {"PK": f"ORG#{ORG}", "SK": f"EVENT#{EVENT_ID}"}
+
+    def assert_written_clean(self):
+        record_invariant.assert_clean(self, self.saved())
 
     def set_saved(self, **values):
         names = ", ".join(f"#{k} = :{k}" for k in values)
@@ -118,6 +127,7 @@ class TestStartggDates(_WorkerCase):
         self.assertRegex(kwargs["json"]["query"], r"images\s*\{\s*url\s+type\s*\}")
         self.assertEqual(kwargs["headers"]["Authorization"], "Bearer startgg-test-token")
         self.assertEqual(kwargs["timeout"], 10)
+        self.assert_written_clean()
         # A tournament link needs no redirect, and keeps its link.
         self.mock_get.assert_not_called()
         self.assertEqual(saved["event_url"], URL)
@@ -312,6 +322,7 @@ class TestShortLinks(_WorkerCase):
         self.assertEqual(self.mock_get.call_args.kwargs["timeout"], 10)
         self.assertEqual(self.mock_post.call_args.kwargs["json"]["variables"],
                          {"slug": "house-party-eight-crazy-fights"})
+        self.assert_written_clean()
 
     def test_every_redirect_status_and_an_absolute_location_are_followed(self):
         for status in (301, 302, 303, 307, 308):
@@ -384,7 +395,7 @@ class TestOnlineEvents(_WorkerCase):
 
     def setUp(self):
         super().setUp()
-        self.set_saved(kind="series", type="online", event_url=self.SHORT_URL)
+        self.set_saved(kind="series", type="online", event_url=self.SHORT_URL, frequency="Biweekly")
         self.mock_get.return_value = Mock(status_code=307,
                                           headers={"Location": "/tournament/midweek-melting-50/details"})
 
@@ -398,6 +409,7 @@ class TestOnlineEvents(_WorkerCase):
         for absent in ("start_at", "end_at"):
             self.assertNotIn(absent, saved)
         self.assertEqual(result, {"content": f"{self.HEAD}\n{DETAILS['tail']}", "components": DETAILS["components"]})
+        self.assert_written_clean()
         self.assertEqual(self.mock_post.call_args.kwargs["json"]["variables"], {"slug": "midweek-melting-50"})
 
     def test_a_tournament_with_no_dates_still_gives_its_images(self):
@@ -460,10 +472,11 @@ class TestKindGuard(_WorkerCase):
         self.assertEqual(self.run_job(), {"content": worker_messages.EVENT_CHANGED})
 
     def test_an_online_event_gets_dates_like_any_standalone_event(self):
-        self.set_saved(type="online")
+        self.set_saved(type="online", timezone="Asia/Tokyo")
         self.answer(IMAGES)
         self.run_job({**DETAILS, "event_type": "online"})
-        self.assertEqual(self.saved()["start_at"], "2027-02-14T15:00:00Z")
+        self.assertEqual((self.saved()["start_at"], self.saved()["timezone"]), ("2027-02-14T15:00:00Z", "Asia/Tokyo"))
+        self.assert_written_clean()
 
     def test_dates_start_gg_changed_are_named_in_the_reply(self):
         self.answer(IMAGES)

@@ -6,12 +6,13 @@ checked against the record invariant (section 2.7)."""
 import importlib
 import json
 import os
-import re
+import shlex
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import boto3
+from botocore.exceptions import ClientError
 from moto import mock_aws
 
 os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
@@ -20,6 +21,7 @@ import bot
 import commands.event.event_commands as event_commands
 import commands.event.event_helper as event_helper
 import constants
+import tests.record_invariant as record_invariant
 import utils.bot_messages as bot_messages
 from enums import DiscordCallbackType
 
@@ -33,7 +35,6 @@ ICON = "https://images.start.gg/images/tournament/953720/image-icon.jpg"
 BANNER = "https://images.start.gg/images/tournament/953720/image-banner.jpg"
 IMAGE_FIELDS = ("icon_url", "banner_url")
 MAJOR_LINK = "https://www.start.gg/tournament/frosty-faustings-xix-2027"
-UTC_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
 # What an organizer enters in each form, by field key (section 3.3).
 SERIES_DETAILS = {"frequency": "Every Monday", "event_url": "https://challonge.com/melty-mondays",
@@ -43,7 +44,6 @@ ONLINE_DETAILS = {"event_url": "https://challonge.com/lumina-cup", "starts": "20
                   "ends": "2027-01-15 23:00", "timezone": "America/New_York", "description": ""}
 MAJOR_DETAILS = {"event_url": f"{MAJOR_LINK}/details", "description": "", "community_url": ""}
 DETAILS = {"online": ONLINE_DETAILS, "major": MAJOR_DETAILS, "regional": MAJOR_DETAILS}
-LEGACY_FIELDS = ("organizer_id", "host_discord_id", "host_name")
 OLD_PROFILE = {"PK": f"ORG#d{ORGANIZER}", "SK": "PROFILE", "organizer_id": f"d{ORGANIZER}", "name": "melty-na"}
 
 
@@ -107,41 +107,6 @@ def fill(response: dict, typed: dict) -> dict:
     return {key: typed.get(key, "") for key in modal_fields(response)}
 
 
-def assert_clean(test: unittest.TestCase, item: dict):
-    """The record invariant (docs/events-design.md, section 2.7): what every
-    record the bot writes carries."""
-    pair = (item.get("kind"), item.get("type"))
-    test.assertIn(pair, event_helper.TYPE_LABELS, item)
-    test.assertRegex(item["event_id"], r"^[a-z0-9]{6}$")
-    test.assertEqual(item["PK"], f"ORG#{item['owner_id']}")
-    test.assertEqual(item["SK"], f"EVENT#{item['event_id']}")
-    test.assertRegex(item["organizer_discord_id"], r"^\d{17,20}$")
-    test.assertEqual(item["owner_id"], f"d{item['organizer_discord_id']}")
-    test.assertTrue(0 < len(item["organizer_name"]) <= 80)
-    test.assertIn(item["games"], (["aacc"], ["lumina"], ["aacc", "lumina"]))
-    test.assertIn(item["region"], event_helper.REGIONS)
-    test.assertTrue(0 < len(item["name"]) <= 80)
-    for key in ("created_at", "updated_at"):
-        test.assertRegex(item[key], UTC_TIME)
-    for key in LEGACY_FIELDS:
-        test.assertNotIn(key, item)
-    test.assertNotIn("", item.values())
-    for key in ("event_url", "community_url"):
-        if key in item:
-            test.assertEqual(event_helper.check_link(item[key]), (item[key], None))
-    if pair[0] == "series":
-        test.assertTrue(item["frequency"])
-        test.assertNotIn("start_at", item)
-    else:
-        test.assertNotIn("frequency", item)
-        test.assertEqual("start_at" in item, "end_at" in item)
-        if "start_at" in item:
-            test.assertRegex(item["start_at"], UTC_TIME)
-            test.assertGreaterEqual(item["end_at"], item["start_at"])
-    if pair == ("standalone", "online"):
-        test.assertNotIn("community_url", item)
-
-
 class _AWSServices:
     def __init__(self, table, queue):
         self.dynamodb_table = table
@@ -175,7 +140,7 @@ class EventTestCase(unittest.TestCase):
         for item in self.events():
             if item["event_id"] not in self.seeded:
                 with self.subTest(invariant=item["event_id"]):
-                    assert_clean(self, item)
+                    record_invariant.assert_clean(self, item)
 
     def set_config(self, role_id, admin_ids):
         """The two values the Lambda reads from its environment (config.env)."""
@@ -234,13 +199,13 @@ class EventTestCase(unittest.TestCase):
         owner_id, event_id = ref.split("|")
         return {"PK": f"ORG#{owner_id}", "SK": f"EVENT#{event_id}"}
 
-    def put_by_hand(self, event_id, **attributes):
+    def put_by_hand(self, event_id, owner=ORGANIZER, **attributes):
         """A record written outside the bot: the live ones before migration, or a hand edit."""
         self.seeded.add(event_id)
-        item = {"PK": f"ORG#d{ORGANIZER}", "SK": f"EVENT#{event_id}", "event_id": event_id,
+        item = {"PK": f"ORG#d{owner}", "SK": f"EVENT#{event_id}", "event_id": event_id,
                 "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", **attributes}
         self.table.put_item(Item=item)
-        return f"d{ORGANIZER}|{event_id}"
+        return f"d{owner}|{event_id}"
 
     def choices(self, command_name, option, user_id=ORGANIZER, roles=None):
         response = bot.process_input_autocomplete(autocomplete(command_name, option, "", user_id=user_id, roles=roles), self.aws)
@@ -410,7 +375,8 @@ class TestOnlineEvent(EventTestCase):
         [saved] = self.events()
         self.assertEqual((saved["kind"], saved["type"], saved["organizer_discord_id"], saved["organizer_name"]),
                          ("standalone", "online", ORGANIZER, NICK))
-        self.assertEqual((saved["start_at"], saved["end_at"]), ("2027-01-16T00:00:00Z", "2027-01-16T04:00:00Z"))
+        self.assertEqual((saved["start_at"], saved["end_at"], saved["timezone"]),
+                         ("2027-01-16T00:00:00Z", "2027-01-16T04:00:00Z", "America/New_York"))
 
     def test_the_form_has_a_time_zone_select_on_the_regions_zone_and_no_community_link(self):
         for region, zone in (("north-america", "America/New_York"), ("asia", "Asia/Tokyo")):
@@ -467,17 +433,55 @@ class TestOnlineEvent(EventTestCase):
         response = self.add_event(details={**ONLINE_DETAILS, "starts": yesterday, "ends": "", "timezone": "UTC"})
         self.assertIn(bot_messages.START_PASSED, response["data"]["content"])
 
-    def test_edit_shows_the_dates_in_the_regions_zone_and_re_saving_keeps_them(self):
-        self.add_event(details={**ONLINE_DETAILS, "timezone": "Europe/London"})
-        stored = self.events()[0]
+    def edit_form(self):
         modal = self.run_command("event-edit", {"event": self.ref()})
         self.assertEqual(modal["data"]["custom_id"], f"event-save|{self.ref()}|o")
+        return modal
+
+    def test_editing_shows_the_dates_as_typed_and_saving_them_unchanged_keeps_them(self):
+        # The audit's case: added at 19:00 US Pacific.
+        self.add_event(details={**ONLINE_DETAILS, "timezone": "America/Los_Angeles"})
+        stored = self.events()[0]
+        self.assertEqual((stored["start_at"], stored["timezone"]), ("2027-01-16T03:00:00Z", "America/Los_Angeles"))
+        modal = self.edit_form()
         shown = prefilled(modal)
         self.assertEqual((shown["starts"], shown["ends"], shown["timezone"]),
-                         ("2027-01-15 14:00", "2027-01-15 18:00", "America/New_York"))
+                         ("2027-01-15 19:00", "2027-01-15 23:00", "America/Los_Angeles"))
         self.submit(modal["data"]["custom_id"], fill(modal, shown))
         [saved] = self.events()
-        self.assertEqual((saved["start_at"], saved["end_at"]), (stored["start_at"], stored["end_at"]))
+        self.assertEqual((saved["start_at"], saved["end_at"], saved["timezone"]),
+                         (stored["start_at"], stored["end_at"], "America/Los_Angeles"))
+
+    def test_changing_the_zone_on_edit_reads_the_shown_times_in_the_new_zone(self):
+        self.add_event(details={**ONLINE_DETAILS, "timezone": "America/Los_Angeles"})
+        modal = self.edit_form()
+        self.submit(modal["data"]["custom_id"], fill(modal, {**prefilled(modal), "timezone": "America/New_York"}))
+        [saved] = self.events()
+        self.assertEqual((saved["start_at"], saved["end_at"], saved["timezone"]),
+                         ("2027-01-16T00:00:00Z", "2027-01-16T04:00:00Z", "America/New_York"))
+
+    def test_start_gg_dates_show_in_the_stored_zone_and_survive_a_re_save(self):
+        self.add_event(details={**ONLINE_DETAILS, "event_url": MAJOR_LINK, "starts": "", "ends": "",
+                                "timezone": "Asia/Tokyo"})
+        self.queued()
+        # As the worker leaves it: start.gg's dates.
+        self.table.update_item(Key=self.key(self.ref()), UpdateExpression="SET start_at = :s, end_at = :e",
+                               ExpressionAttributeValues={":s": START_AT, ":e": END_AT})
+        modal = self.edit_form()
+        shown = prefilled(modal)
+        self.assertEqual((shown["starts"], shown["ends"], shown["timezone"]),
+                         ("2027-02-15 00:00", "2027-02-17 14:00", "Asia/Tokyo"))
+        self.submit(modal["data"]["custom_id"], fill(modal, shown))
+        [saved] = self.events()
+        self.assertEqual((saved["start_at"], saved["end_at"], saved["timezone"]), (START_AT, END_AT, "Asia/Tokyo"))
+        [job] = self.queued()
+        self.assertEqual((job["details"]["start_at"], job["details"]["end_at"]), (START_AT, END_AT))
+
+    def test_only_an_online_event_stores_a_zone(self):
+        self.add_series()
+        self.add_event("major", name="Major", details={**MAJOR_DETAILS, "timezone": "UTC"})
+        for saved in self.events():
+            self.assertNotIn("timezone", saved)
 
     def test_series_edit_on_an_event_points_to_event_edit(self):
         self.add_event()
@@ -684,23 +688,112 @@ class TestRecordsNotMigrated(EventTestCase):
     def test_one_can_still_be_removed(self):
         self.assertEqual(self.press(f"event-remove|{self.major}")["data"]["content"], "Removed Frosty Faustings 2027.")
 
-    def test_after_migration_they_are_complete_and_editable(self):
-        # Appendix A.1's updates.
-        self.table.update_item(Key=self.key(self.series), UpdateExpression="SET #k = :k, games = :g",
-                               ExpressionAttributeNames={"#k": "kind"},
-                               ExpressionAttributeValues={":k": "series", ":g": ["aacc"]})
-        self.table.update_item(Key=self.key(self.major), UpdateExpression="SET #k = :k, games = :g, "
-                               "organizer_discord_id = :i, organizer_name = :n", ExpressionAttributeNames={"#k": "kind"},
-                               ExpressionAttributeValues={":k": "standalone", ":g": ["aacc"],
-                                                          ":i": "221877940508557313", ":n": "enpicie"})
+    def test_an_online_event_without_a_stored_zone_is_one_of_them(self):
+        ref = self.put_by_hand("zone00", kind="standalone", type="online", games=["aacc"], region="north-america",
+                               name="No Zone Cup", organizer_discord_id=ORGANIZER, organizer_name=NICK,
+                               start_at="2027-01-16T00:00:00Z", end_at="2027-01-16T00:00:00Z")
+        self.assertEqual(self.choices("event-edit", "event"), [])
+        before = self.items()
+        for response in (self.run_command("event-edit", {"event": ref}), self.press(f"event-details|{ref}"),
+                         self.submit(f"event-save|{ref}|o", ONLINE_DETAILS)):
+            self.assertEqual(response["data"]["content"], bot_messages.NOT_MIGRATED)
+        self.assertEqual(self.items(), before)
+        self.assertEqual(self.press(f"event-remove|{ref}")["data"]["content"], "Removed No Zone Cup.")
+
+
+
+LIVE_OWNER = "221877940508557313"
+# The three live records as the caller read them on 2026-12-02. Values the read
+# reported only as "set" (frequency, description, community link, images) are
+# stand-ins of the right shape; Frosty Faustings' and House Party's region
+# wasn't in the read and is taken as north-america.
+LIVE_RECORDS = {
+    "1kroo9": {"type": "online", "region": "north-america", "name": "Midweek Melting",
+               "event_url": "https://www.start.gg/midweekmelty", "frequency": "Every Wednesday",
+               "community_url": "https://discord.gg/example", "description": "Weekly netplay.",
+               "organizer_discord_id": LIVE_OWNER, "organizer_name": "enpicie",
+               "icon_url": "https://images.start.gg/images/tournament/1/icon.png",
+               "banner_url": "https://images.start.gg/images/tournament/1/banner.png",
+               "created_at": "2026-12-01T21:18:13Z", "updated_at": "2026-12-01T23:55:00Z"},
+    "36rlch": {"type": "major", "region": "north-america", "name": "Frosty Faustings 2027",
+               "event_url": "https://www.start.gg/tournament/frosty-faustings-xix-2027",
+               "start_at": "2027-01-28T18:00:00Z", "end_at": "2027-02-01T04:00:00Z", "description": "Chicago.",
+               "icon_url": "https://images.start.gg/images/tournament/2/icon.png",
+               "banner_url": "https://images.start.gg/images/tournament/2/banner.png",
+               "created_at": "2026-12-01T21:57:32Z", "updated_at": "2026-12-01T22:15:43Z"},
+    "1da07i": {"type": "regional", "region": "north-america", "name": "House Party: Eight Crazy Fights",
+               "event_url": "https://www.start.gg/tournament/house-party-eight-crazy-fights",
+               "start_at": "2026-12-13T15:00:00Z", "end_at": "2026-12-14T04:59:00Z", "description": "House party.",
+               "icon_url": "https://images.start.gg/images/tournament/3/icon.png",
+               "banner_url": "https://images.start.gg/images/tournament/3/banner.png",
+               "created_at": "2026-12-01T22:44:04Z", "updated_at": "2026-12-01T22:50:57Z"},
+}
+DESIGN_DOC = os.path.join(os.path.dirname(__file__), "..", "..", "..", "docs", "events-design.md")
+
+
+def migration_commands() -> dict:
+    """Appendix A.1's update-item commands, read from the doc and run as they
+    are: {"forward": {event_id: kwargs}, "reverse": {event_id: kwargs}}."""
+    with open(DESIGN_DOC, encoding="utf-8") as doc:
+        text = doc.read()
+    appendix = text[text.index("### A.1"):text.index("### A.2")]
+    found = {"forward": {}, "reverse": {}}
+    for block in appendix.split("aws dynamodb update-item")[1:]:
+        args = shlex.split(block.split("```")[0].replace("\\\n", " "))
+        options = dict(zip(args[::2], args[1::2]))
+        key = json.loads(options["--key"])
+        kwargs = {"Key": key, "UpdateExpression": options["--update-expression"],
+                  "ConditionExpression": options["--condition-expression"],
+                  "ExpressionAttributeNames": json.loads(options["--expression-attribute-names"])}
+        if "--expression-attribute-values" in options:
+            kwargs["ExpressionAttributeValues"] = json.loads(options["--expression-attribute-values"])
+        direction = "forward" if kwargs["UpdateExpression"].startswith("SET") else "reverse"
+        found[direction][key["SK"]["S"].removeprefix("EVENT#")] = kwargs
+    return found
+
+
+class TestMigration(EventTestCase):
+    """Appendix A.1, exactly as written, against the live records as read."""
+    def setUp(self):
+        super().setUp()
+        self.client = boto3.client("dynamodb", region_name="us-east-1")
+        self.commands = migration_commands()
+        self.assertEqual(set(self.commands["forward"]), set(LIVE_RECORDS))
+        self.assertEqual(set(self.commands["reverse"]), set(LIVE_RECORDS))
+        for event_id, attributes in LIVE_RECORDS.items():
+            self.put_by_hand(event_id, owner=LIVE_OWNER, owner_id=f"d{LIVE_OWNER}", **attributes)
+
+    def run_update(self, direction, event_id):
+        self.client.update_item(TableName="test-table", **self.commands[direction][event_id])
+
+    def stored(self, event_id):
+        return self.table.get_item(Key={"PK": f"ORG#d{LIVE_OWNER}", "SK": f"EVENT#{event_id}"})["Item"]
+
+    def test_each_record_as_migrated_is_clean(self):
+        for event_id in LIVE_RECORDS:
+            with self.subTest(event_id=event_id):
+                self.run_update("forward", event_id)
+                record_invariant.assert_clean(self, self.stored(event_id))
         self.assertEqual(len(self.choices("series-edit", "series", user_id=ADMIN, roles=[])), 1)
-        self.assertEqual(len(self.choices("event-edit", "event", user_id=ADMIN, roles=[])), 1)
-        modal = self.run_command("event-edit", {"event": self.major}, user_id=ADMIN, roles=[])
-        self.submit(modal["data"]["custom_id"], fill(modal, prefilled(modal)), user_id=ADMIN, roles=[])
-        [major] = [e for e in self.events() if e["event_id"] == "36rlch"]
-        assert_clean(self, {**major, "event_id": "abcdef", "SK": "EVENT#abcdef", "PK": "ORG#d221877940508557313",
-                            "owner_id": "d221877940508557313"})
-        self.assertEqual((major["start_at"], major["organizer_name"]), ("2027-01-28T18:00:00Z", "enpicie"))
+        self.assertEqual(len(self.choices("event-edit", "event", user_id=ADMIN, roles=[])), 2)
+
+    def test_a_second_run_fails_with_a_conditional_check_and_changes_nothing(self):
+        for event_id in LIVE_RECORDS:
+            with self.subTest(event_id=event_id):
+                self.run_update("forward", event_id)
+                migrated = self.stored(event_id)
+                with self.assertRaises(ClientError) as caught:
+                    self.run_update("forward", event_id)
+                self.assertEqual(caught.exception.response["Error"]["Code"], "ConditionalCheckFailedException")
+                self.assertEqual(self.stored(event_id), migrated)
+
+    def test_the_reverse_restores_each_record(self):
+        for event_id in LIVE_RECORDS:
+            with self.subTest(event_id=event_id):
+                before = self.stored(event_id)
+                self.run_update("forward", event_id)
+                self.run_update("reverse", event_id)
+                self.assertEqual(self.stored(event_id), before)
 
 
 class TestRemove(EventTestCase):

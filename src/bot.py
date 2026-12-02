@@ -23,7 +23,10 @@ def process_bot_command(event_body: dict, aws_services: AWSServices) -> dict:
 
     command = command_map.command_map.get(command_name)
     if command is None:
-        raise ValueError(f"No command registered for {command_name}")
+        # Still registered at Discord but gone from Teatime (registration
+        # never deletes a command): say so instead of failing.
+        print(f"[bot] command={command_name} unknown")
+        return ResponseMessage(content=bot_messages.UNKNOWN_COMMAND).to_dict()
 
     known_options = {p.name for p in command["params"]}
     if any(i.name not in known_options for i in event.get_all_command_inputs()):

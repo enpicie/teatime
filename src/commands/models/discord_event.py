@@ -102,13 +102,3 @@ class DiscordEvent:
                 else:
                     values[child["custom_id"]] = child.get("value") or ""
         return values
-
-    def get_resolved_display_name(self, user_id: str) -> str | None:
-        """Display name of a user picked in a user option: their server
-        nickname, else global name, else username. None if Discord didn't send them."""
-        resolved = self.event_body.get("data", {}).get("resolved", {})
-        user = resolved.get("users", {}).get(user_id)
-        if not user:
-            return None
-        member = resolved.get("members", {}).get(user_id) or {}
-        return member.get("nick") or user.get("global_name") or user.get("username")

@@ -28,11 +28,11 @@ class Event(SubscriptableMixin):
     owner attribute was renamed (they carry `organizer_id`) need no migration.
 
     `kind` and `event_type` make one of four pairs: a series is online, with
-    `frequency` and a required organizer; a standalone event is online (the
-    organizer optional), major or regional (no organizer), with `start_at` /
-    `end_at` in UTC (2027-02-14T15:00:00Z), from start.gg when its link is a
-    start.gg one and the lookup works, else typed. `games` is a list of game
-    codes. Any event may have `icon_url` and `banner_url`, only ever from
+    `frequency`; a standalone event is online, major or regional, with
+    `start_at` / `end_at` in UTC (2027-02-14T15:00:00Z): an online event's
+    from start.gg when its link is a start.gg one and the lookup works, else
+    typed in its `timezone` (an IANA name); a major's or regional's only from
+    start.gg. `games` is a list of game codes; the organizer is the creator. Any event may have `icon_url` and `banner_url`, only ever from
     start.gg. A record written by hand may hold anything, so every field is
     read as stored and checked where it is used.
     """
@@ -53,6 +53,7 @@ class Event(SubscriptableMixin):
         FREQUENCY = "frequency"
         START_AT = "start_at"
         END_AT = "end_at"
+        TIMEZONE = "timezone"
         DESCRIPTION = "description"
         EVENT_URL = "event_url"
         COMMUNITY_URL = "community_url"
@@ -74,6 +75,7 @@ class Event(SubscriptableMixin):
     frequency: Optional[str] = field(default=None, metadata={'db_key': Keys.FREQUENCY})
     start_at: Optional[str] = field(default=None, metadata={'db_key': Keys.START_AT})
     end_at: Optional[str] = field(default=None, metadata={'db_key': Keys.END_AT})
+    timezone: Optional[str] = field(default=None, metadata={'db_key': Keys.TIMEZONE})
     description: Optional[str] = field(default=None, metadata={'db_key': Keys.DESCRIPTION})
     event_url: Optional[str] = field(default=None, metadata={'db_key': Keys.EVENT_URL})
     community_url: Optional[str] = field(default=None, metadata={'db_key': Keys.COMMUNITY_URL})
@@ -106,6 +108,7 @@ class Event(SubscriptableMixin):
             frequency=record.get(cls.Keys.FREQUENCY),
             start_at=record.get(cls.Keys.START_AT),
             end_at=record.get(cls.Keys.END_AT),
+            timezone=record.get(cls.Keys.TIMEZONE),
             description=record.get(cls.Keys.DESCRIPTION),
             event_url=record.get(cls.Keys.EVENT_URL),
             community_url=record.get(cls.Keys.COMMUNITY_URL),

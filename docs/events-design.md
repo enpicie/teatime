@@ -115,6 +115,7 @@ Current Code", "Type Lumina", or "Both" and now game is an added field on any ev
 | `frequency` | required | never | never | free text up to 60 | typed (form) |
 | `start_at` | never (Appendix B proposes it) | needed to be listed | needed to be listed | UTC `2027-02-14T15:00:00Z` | Online event: start.gg if its link is a start.gg one and the lookup works, else typed (2.5). Major, Regional: start.gg only |
 | `end_at` | never | with `start_at` | with `start_at` | the same form, on or after `start_at`; `start_at` when no end is known | the same |
+| `timezone` | never | required | never | the IANA zone chosen in the form (2.5): which zone the organizer typed the dates in | typed (form) |
 | `description` | ✓ | ✓ | ✓ | optional, up to 500, newlines kept | typed (form) |
 | `event_url` | optional | optional | required; a start.gg tournament or short link to get dates | link rule; a start.gg link is cleaned (3.5) | typed (form) |
 | `community_url` | optional | never | optional | link rule | typed (form) |
@@ -130,6 +131,10 @@ when an admin edits someone else's record.
 can't be edited (Noah, 2026-12-02, on the edit commands' options: "if the parameters for edit are
 already filled in do we even need them?" … "Yes, drop them"). Changing one means removing the record
 and adding it again, which gives a new `event_id`.
+
+**Stored zone.** **Default (amendable), Noah to confirm** (it adds one attribute to the schema
+already handed to readers): an Online event stores `timezone`, so its edit form shows the dates as
+they were typed (2.5). Readers may ignore it; times are UTC either way.
 
 **An Online event may have no start.gg link and no start.gg dates.** Noah, 2026-12-01: "standalone
 online events won't always have a startgg link and thus manual date input would be relevant."
@@ -160,6 +165,8 @@ table above.
 - Every attribute is a string except `games`. An absent attribute has no value (empty values are not
   stored). Times are UTC `YYYY-MM-DDTHH:MM:SSZ`; `end_at` equals `start_at` when no end is known.
 - The organizer is the person who added the record, on every kind and type.
+- `timezone` (Online events only) says which zone the organizer typed the dates in; the times are
+  still UTC, and readers may ignore it.
 - A series has `frequency` and no dates. A standalone record without `start_at` has no dates yet. An
   Online event never has `community_url`, and may have no start.gg link and no start.gg dates. A
   Major's or Regional's dates come only from start.gg.
@@ -179,12 +186,14 @@ a Major's or Regional's come from its start.gg tournament (**Default (amendable)
    in place of the space is accepted. **Default (amendable):** a date alone means 00:00 for Starts
    and 23:59 for Ends.
 2. **Time zone** is a dropdown in the same form (Noah, 2026-12-02: "for online standalone event,
-   we'll change community link to a field for timezone"). It opens on the region's zone, and the
-   dates are read in the zone chosen. **Default (amendable):** North America `America/New_York`,
-   LATAM North `America/Mexico_City`, South America `America/Sao_Paulo`, EMEA `Europe/Paris`, Asia
-   `Asia/Tokyo`. Converted with `zoneinfo` (`fold=0` in a daylight-saving gap or overlap). No zone is
-   stored: the edit form shows the stored dates in the region's zone with that zone selected, and a
-   re-save converts back.
+   we'll change community link to a field for timezone"). The dates are read in the zone chosen, and
+   the zone is stored as `timezone` (2.4). On add it opens on the region's zone (**Default
+   (amendable):** North America `America/New_York`, LATAM North `America/Mexico_City`, South America
+   `America/Sao_Paulo`, EMEA `Europe/Paris`, Asia `Asia/Tokyo`). On edit it opens on the stored zone,
+   and the dates show in it, as they were typed; saving unchanged keeps them. Changing the dropdown on
+   edit re-reads the shown times in the new zone: a deliberate change to values the organizer
+   recognises, so there is no warning. Converted with `zoneinfo` (`fold=0` in a daylight-saving gap
+   or overlap).
 3. **Ends** is optional; with none, `end_at` is `start_at`.
 4. With a start.gg tournament or short link, the lookup runs on save (3.5) and its dates replace
    typed ones; if it fails, typed dates stay.
@@ -226,6 +235,7 @@ Eastern):
   "name": "Lumina Winter Online Cup",
   "organizer_discord_id": "123456789012345678", "organizer_name": "Lumina NA",
   "start_at": "2027-01-16T00:00:00Z", "end_at": "2027-01-16T04:00:00Z",
+  "timezone": "America/New_York",
   "event_url": "https://challonge.com/lumina-winter-cup",
   "created_at": "2026-12-20T18:02:11Z", "updated_at": "2026-12-20T18:02:11Z"
 }
@@ -243,12 +253,14 @@ four `kind`/`type` pairs, `games` (`["aacc"]`, `["lumina"]` or `["aacc", "lumina
 `d`), `organizer_name` (1–80), `created_at` and `updated_at` (UTC), and no empty attribute and no
 legacy one. In addition: a series has `frequency` and no dates; a standalone event has no
 `frequency`, and `start_at` and `end_at` together or neither, `end_at` on or after `start_at`; an
-Online event has no `community_url`; every link passes the link rule. The test suite checks every
-record the bot writes against this after every test (`assert_clean` in
-`tests/commands/event/test_event_commands.py`).
+Online event has `timezone` (one of 2.5's zones) and no `community_url`; no other record has
+`timezone`; every link passes the link rule and every image the image rule. The tests check every
+record the bot writes after every test, and every record the worker writes, against this
+(`tests/record_invariant.py`).
 
-**A record without it** (no `kind`, `games` or organizer: the live records before migration, or a
-hand edit) can't be edited through the bot and can't be stranded:
+**A record without it** (no `kind`, `games` or organizer, or an Online event with no zone it
+knows: the live records before migration, or a hand edit) can't be edited through the bot and can't
+be stranded:
 
 | Path | What happens |
 |---|---|
@@ -359,7 +371,7 @@ a list of the chosen option values. Edits open the same form filled in.
 | Form | Fields (field id) |
 |---|---|
 | Online series ("New online series" / "Edit online series") | Frequency (`frequency`, required, 60; "How often this event runs (e.g. First Wed. of the month, Biweekly, etc.)"), Event link (`event_url`, 200), Description (`description`, 500, paragraph), Community link (`community_url`, 200) |
-| Online event ("New online event" / "Edit online event") | Event link (`event_url`, 200; "A start.gg tournament link fills in the dates for you"), Starts (`starts`, 16; "YYYY-MM-DD HH:MM, 24-hour, in the time zone below. Leave empty with a start.gg link"), Ends (`ends`, 16; "Optional. Same format and time zone"), Time zone (`timezone`, a required single-choice String Select of 2.5's 21 zones, the region's selected), Description (`description`, 500, paragraph) |
+| Online event ("New online event" / "Edit online event") | Event link (`event_url`, 200; "A start.gg tournament link fills in the dates for you"), Starts (`starts`, 16; "YYYY-MM-DD HH:MM, 24-hour, in the time zone below. Leave empty with a start.gg link"), Ends (`ends`, 16; "Optional. Same format and time zone"), Time zone (`timezone`, a required single-choice String Select of 2.5's 21 zones; the stored zone selected, the region's on add), Description (`description`, 500, paragraph) |
 | Major, Regional ("New major" / "New regional", "Edit …") | Event link (`event_url`, required, 200; "Its start.gg tournament, e.g. https://www.start.gg/tournament/frosty-faustings-xix-2027"), Description (`description`, 500, paragraph), Community link (`community_url`, 200) |
 
 Noah, 2026-12-02: "for online standalone event, we'll change community link to a field for timezone
@@ -446,7 +458,7 @@ sight; the behaviour is the default.
 | `type`, `game` or `region` not a choice (an edited request) | "Pick a <option> from the list, so I changed nothing."; nothing opens |
 | A Time zone that isn't a choice, or none (an edited request) | "Pick a time zone from the list, so I changed nothing."; nothing saved |
 | A record that's gone or not the caller's | "I couldn't find that event among the ones you can change…" |
-| A record without the invariant (2.7), by any edit path | "That event was saved before series, games and organizers, so I can't edit it… remove it with `/event-remove`."; nothing changes |
+| A record without the invariant (2.7), by any edit path | "That event was saved before series, games and organizers, so I can't edit it… Ask an admin to update it, or remove it with `/event-remove`."; nothing changes |
 | `/event-edit` on a series, `/series-edit` on an event | points to the right command; nothing opens |
 | An edit form whose record changed kind or type since it opened (a hand edit) | "That event changed while the form was open, so I saved nothing."; nothing saved |
 | Malformed form id (an edited request, or a form from 1.1.8 left open over the release) | "That button or form has expired, so I changed nothing. Run the command again." |
@@ -464,7 +476,7 @@ sight; the behaviour is the default.
 | start.gg unreachable, no such tournament, link leads to none, no dates yet, token not set | nothing written by the lookup; reply shows dates kept and the reason |
 | The record changed or was removed during the lookup | "That event was removed, or its link or type changed…"; nothing written |
 | Remove pressed on a record already gone | "I couldn't find that event…" |
-| `/event-list`, still registered at Discord until deleted by hand (section 6) | the general error |
+| A command Teatime no longer has, such as `/event-list` while it stays registered at Discord (section 6) | "That command is no longer part of Teatime, so I did nothing. See `/help` for the commands it has." |
 
 ## 4. The read API — designed, held
 
@@ -517,13 +529,14 @@ the old command", [Application Commands](https://docs.discord.com/developers/int
 only a bulk `PUT` replaces the whole set, and the script doesn't use it. So release 1 overwrites
 `/event-add`, `/event-edit`, `/event-remove` and `/help`, creates `/series-add` and `/series-edit`,
 and **leaves `/event-list` registered**. Until Noah deletes it by hand (`DELETE
-/applications/{id}/commands/{command id}`), `/event-list` shows in Discord and answers with the
-general error.
+/applications/{id}/commands/{command id}`), `/event-list` shows in Discord and answers that it is
+no longer part of Teatime.
 
 ### Release 1 — kinds, games, the split commands, the stream (built, not released)
 
 - **Code:** `kind`, `games`; the commands (3.2), forms (3.3), form ids (3.4), dates (2.5), saving
-  (3.5), every reply in 3.7; the organizer as creator; the record invariant (2.7); the worker's guard
+  (3.5), every reply in 3.7; the organizer as creator; an Online event's stored zone; the record
+  invariant (2.7); the worker's guard
   on `kind` and `type`; owner and organizer ids checked to 17–20 digits; `/event-list` and the
   events-page line removed; new `/help`.
 - **Dependency:** `tzdata`.
@@ -532,7 +545,9 @@ general error.
   and refused, region zones, a daylight-saving date, a re-save keeping the dates; `games` order for
   each choice; every longest id; names with `|`, accents, Japanese and emoji, and one too long;
   tampered and 1.1.8 form ids; organizer refresh by the owner and not by an admin; records without
-  the invariant on every path; the record invariant after every test; the worker's guard; the stream
+  the invariant on every path; the record invariant after every test and after worker writes;
+  Appendix A.1's commands, read from this doc and run against the live records as read, checked
+  as migrated, re-run and reversed; the worker's guard; the stream
   settings, `prevent_destroy` and the output in `tests/test_infra.py`.
 - **Command registration:** yes (above). **Command deletion:** `/event-list`, by hand.
 - **Data:** the migration (Appendix A.1), right after the deploy.
@@ -549,6 +564,9 @@ general error.
 3. **`prevent_destroy` on the table (2.8):** keep (recommended: it turns an accidental replacement
    into a failed plan) or remove.
 4. **Deleting `/event-list` at Discord** after release 1 (section 6).
+5. **An Online event's stored `timezone` (2.4, 2.5):** confirm. It adds one attribute to the schema
+   already handed to readers. Without it, the edit form can only guess the zone the dates were typed
+   in, and an organizer who corrects the dropdown would shift the times.
 
 Closed by the 2026-12-02 rulings: whether an Online event's organizer could be cleared (the
 organizer is now always the creator).
@@ -561,7 +579,9 @@ organizer is now always the creator).
 
 The live table was read by the caller on 2026-12-02 (read-only scan): exactly three items, all
 `PK = ORG#d221877940508557313`, no `PROFILE` items, no legacy attributes, none with `kind` or
-`games`; the two offline ones have no organizer.
+`games`; the two offline ones have no organizer. `owner_id`, `event_id`, `created_at` and
+`updated_at` were confirmed present on all three, so the migration doesn't set them. No record is an
+Online event, so none needs a `timezone`.
 
 **When: right after release 1 deploys (Default (amendable)).** Release 1 never drops fields and
 refuses to edit a record without the invariant (2.7), so the minutes between deploy and migration
@@ -570,7 +590,10 @@ the whole item from the fields it knows (`dynamodb_utils.put_existing_event`, `E
 an edit in that window would drop `kind` and `games`, and on the two offline events also the
 organizer, which 1.1.8 never keeps on a major or regional. Run with Noah's AWS login; each command
 is conditioned on the item's current link and type and on `kind` not yet being set, so a repeat or a
-changed item changes nothing.
+changed item changes nothing: running a command a second time fails with
+`ConditionalCheckFailedException`, which is the expected, harmless outcome. The tests read these
+commands from this file and run them, as written, against the three records as read: each result
+satisfies the invariant (2.7), a second run fails that way, and the reverse restores the record.
 
 ```bash
 aws dynamodb update-item --region us-east-2 --table-name teatime-data-prod \
@@ -627,7 +650,7 @@ aws dynamodb update-item --region us-east-2 --table-name teatime-data-prod \
 
 Rolling back deploys 1.1.8 again, which re-registers 1.1.8's `/event-add`, `/event-edit`,
 `/event-remove`, `/event-list` and `/help`, and leaves `/series-add` and `/series-edit` registered
-(they then answer with the general error until deleted by hand). On 1.1.8 an edit replaces the whole
+(1.1.8 then answers them with the general error until they are deleted by hand). On 1.1.8 an edit replaces the whole
 item from the fields it knows, and 1.1.8 has no Online event. Before rolling back, list every record
 with its `kind`, `type`, `games` and `start_at` (`aws dynamodb scan`). Then:
 

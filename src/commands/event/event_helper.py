@@ -71,7 +71,7 @@ GAME_CHOICES = {
 GAME_LABELS = {event_model.AACC: "AACC", event_model.LUMINA: "Type Lumina"}
 
 # The Time zone field's choices on an online event's form (section 2.5):
-# IANA name -> label.
+# IANA name -> label. An online event stores the one chosen.
 TIMEZONES = {
     "America/Los_Angeles": "US Pacific",
     "America/Denver": "US Mountain",
@@ -95,7 +95,7 @@ TIMEZONES = {
     "Asia/Seoul": "Korea",
     "Australia/Sydney": "Sydney",
 }
-# The zone the Time zone field opens on: the region's.
+# The zone the Time zone field opens on when an online event is added: the region's.
 REGION_ZONES = {
     "north-america": "America/New_York",
     "latam-north": "America/Mexico_City",
@@ -201,15 +201,20 @@ def game_choice_of(games) -> Optional[str]:
         return None
     return next((key for key, g in GAME_CHOICES.items() if set(g.games) == set(games)), None)
 
+def is_online_event(event: Event) -> bool:
+    return (event.kind, event.event_type) == (event_model.STANDALONE, event_model.ONLINE)
+
 def is_complete(event: Event) -> bool:
     """Whether a stored record carries what every record the bot writes
-    carries (section 2.7): a kind and type pair, games, a region and its
-    organizer. One that doesn't (saved before release 1 and not migrated, or
-    edited by hand) can be removed through the bot but not edited."""
+    carries (section 2.7): a kind and type pair, games, a region, its
+    organizer and, on an online event, the zone its dates were typed in. One
+    that doesn't (saved before release 1 and not migrated, or edited by hand)
+    can be removed through the bot but not edited."""
     return ((event.kind, event.event_type) in TYPE_LABELS
             and game_choice_of(event.games) is not None
             and event.region in REGIONS
-            and bool(event.organizer_discord_id) and bool(event.organizer_name))
+            and bool(event.organizer_discord_id) and bool(event.organizer_name)
+            and (event.timezone in TIMEZONES if is_online_event(event) else event.timezone is None))
 
 
 ##########################################
@@ -379,14 +384,12 @@ def format_local_time(utc_iso: Optional[str], zone: str) -> str:
     except (ValueError, OverflowError):
         return ""
 
-def check_dates(typed: Dict[str, str], startgg_link: bool,
+def check_dates(typed: Dict[str, str], zone: str, startgg_link: bool,
                 now: Optional[datetime] = None) -> Tuple[Optional[str], Optional[str], List[str]]:
-    """(start_at, end_at, notes) from an online event's Starts, Ends and Time
-    zone (section 3.7). A zone that isn't one of the choices raises (only an
-    edited request sends one); a bad date never refuses the save: it is left
-    out and the notes say why. With a start.gg link the lookup supplies the
-    dates, so no dates is no problem."""
-    zone = check_timezone(typed.get(TIMEZONE))
+    """(start_at, end_at, notes) from an online event's Starts and Ends, read
+    in `zone`, the Time zone chosen (section 3.7). A bad date never refuses
+    the save: it is left out and the notes say why. With a start.gg link the
+    lookup supplies the dates, so no dates is no problem."""
     starts, ends = clean_text(typed.get(STARTS)), clean_text(typed.get(ENDS))
     notes = []
     if not starts:
@@ -523,15 +526,16 @@ def build_series_form(custom_id: str, event: Optional[Event] = None) -> ModalRes
 
 def build_event_form(custom_id: str, event_type: str, region: str, event: Optional[Event] = None) -> ModalResponse:
     """The form for an online event, major or regional (section 3.3);
-    pre-filled from `event` when editing. An online event's dates show in the
-    region's zone, which its Time zone field opens on."""
+    pre-filled from `event` when editing. An online event's Time zone field
+    opens on its stored zone (the region's when it is added), and its dates
+    show in that zone."""
     def value(key):
         return getattr(event, key) if event else None
 
     description = TextField(DESCRIPTION, "Description", DESCRIPTION_MAX, required=False, paragraph=True,
                             value=value(DESCRIPTION))
     if event_type == event_model.ONLINE:
-        zone = REGION_ZONES[region]
+        zone = (event.timezone if event else None) or REGION_ZONES[region]
         fields = [
             TextField(EVENT_URL, "Event link", LINK_MAX, required=False, value=value(EVENT_URL),
                       description=STARTGG_HINT),

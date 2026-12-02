@@ -182,8 +182,10 @@ def _apply_form(target: Event, typed: dict) -> list:
     if target.kind == event_model.SERIES:
         target.frequency = fields[event_helper.FREQUENCY]
     elif target.event_type == event_model.ONLINE:
+        # The zone chosen is stored, so the edit form shows the dates as typed.
+        target.timezone = event_helper.check_timezone(typed.get(event_helper.TIMEZONE))
         target.start_at, target.end_at, date_notes = event_helper.check_dates(
-            typed, event_helper.has_startgg_link(target.event_url))
+            typed, target.timezone, event_helper.has_startgg_link(target.event_url))
         notes = date_notes + notes
     return notes
 

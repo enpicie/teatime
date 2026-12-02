@@ -9,6 +9,7 @@ os.environ["AWS_DEFAULT_REGION"] = "us-east-1"
 
 import constants
 import lambda_handler
+import utils.bot_messages as bot_messages
 from utils.discord_auth_helper import SignatureVerificationError
 
 
@@ -99,13 +100,13 @@ class TestLambdaHandlerRouting(unittest.TestCase):
         self.assertEqual(response["type"], 4)
         self.assertTrue(response["data"]["content"])
 
-    def test_a_command_still_registered_at_discord_but_removed_here_gets_the_general_error(self):
+    def test_a_command_still_registered_at_discord_but_removed_here_says_so(self):
         # Registration never deletes a command (docs/events-design.md, section 6): /event-list stays
         # at Discord until deleted by hand, and answers this until then.
         body = {"type": 2, "data": {"name": "event-list", "options": []}, "member": {"user": {"id": "1"}}}
         response = lambda_handler.lambda_handler(_make_event(body), Mock())
         self.assertEqual(response["type"], 4)
-        self.assertEqual(response["data"]["content"], "Something went wrong! Please try again in a moment.")
+        self.assertEqual(response["data"]["content"], bot_messages.UNKNOWN_COMMAND)
 
     def test_empty_body_returns_not_lambda_event_message(self):
         event = {"body": "", "headers": {}}

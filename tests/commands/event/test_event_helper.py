@@ -17,6 +17,8 @@ def _event(kind="series", event_type="online", **kwargs) -> Event:
     fields = dict(event_id="k7q2mz", owner_id=f"d{ORGANIZER}", kind=kind, event_type=event_type, games=["aacc"],
                   region="north-america", name="Melty Mondays", organizer_discord_id=ORGANIZER,
                   organizer_name="Melty NA")
+    if (kind, event_type) == ("standalone", "online"):
+        fields["timezone"] = "America/New_York"
     fields.update(kwargs)
     return Event(**fields)
 
@@ -70,9 +72,15 @@ class TestCompleteRecords(unittest.TestCase):
             with self.subTest(kind=kind, event_type=event_type):
                 self.assertTrue(event_helper.is_complete(_event(kind, event_type)))
 
+    def test_an_online_event_needs_a_zone_it_knows(self):
+        for zone in (None, "", "Mars/Base"):
+            with self.subTest(zone=zone):
+                self.assertFalse(event_helper.is_complete(_event("standalone", "online", timezone=zone)))
+
     def test_anything_missing_makes_it_incomplete(self):
         for missing in ({"kind": None}, {"games": None}, {"games": ["x"]}, {"region": "moon"},
-                        {"organizer_discord_id": None}, {"organizer_name": ""}, {"kind": "series", "event_type": "major"}):
+                        {"organizer_discord_id": None}, {"organizer_name": ""}, {"kind": "series", "event_type": "major"},
+                        {"timezone": "UTC"}):
             with self.subTest(missing=missing):
                 self.assertFalse(event_helper.is_complete(_event(**missing)))
 
@@ -241,19 +249,13 @@ class TestDates(unittest.TestCase):
                 self.assertEqual(event_helper.parse_local_time(shown, zone, False), stored)
 
     def check(self, starts="", ends="", link=False, zone="America/New_York"):
-        return event_helper.check_dates({"starts": starts, "ends": ends, "timezone": zone}, link, now=NOW)
+        return event_helper.check_dates({"starts": starts, "ends": ends}, zone, link, now=NOW)
 
     def test_start_and_end(self):
         self.assertEqual(self.check("2027-01-15 19:00", "2027-01-15 23:00"),
                          ("2027-01-16T00:00:00Z", "2027-01-16T04:00:00Z", []))
         self.assertEqual(self.check("2027-01-15 19:00", zone="Asia/Tokyo"),
                          ("2027-01-15T10:00:00Z", "2027-01-15T10:00:00Z", []))
-
-    def test_a_zone_that_isnt_a_choice_is_refused(self):
-        for zone in ("Mars/Base", "", None):
-            with self.subTest(zone=zone), self.assertRaises(EventInputError) as caught:
-                self.check("2027-01-15 19:00", zone=zone)
-            self.assertEqual(str(caught.exception), bot_messages.PICK_FROM_LIST.format(option="time zone"))
 
     def test_every_bad_date_has_a_note_and_never_refuses(self):
         start = "2027-01-16T00:00:00Z"

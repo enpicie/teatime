@@ -38,11 +38,12 @@ class TestProcessBotCommand(unittest.TestCase):
         self.assertEqual(response["data"]["content"], "fake command ran")
         self.assertEqual(response["type"], 4)
 
-    def test_unknown_command_name_raises_value_error(self):
+    def test_a_command_teatime_no_longer_has_gets_its_own_reply(self):
+        # Registration never deletes a command at Discord, so one removed here can still arrive.
         self._patch_command_map({})
-        with self.assertRaises(ValueError) as ctx:
-            bot.process_bot_command(_make_command_body("not-a-command"), Mock())
-        self.assertIn("No command registered for not-a-command", str(ctx.exception))
+        response = bot.process_bot_command(_make_command_body("not-a-command"), Mock())
+        self.assertEqual((response["type"], response["data"]["content"]), (4, bot_messages.UNKNOWN_COMMAND))
+        self.assertEqual(response["data"]["flags"] & 64, 64)
 
     def test_body_without_data_field_raises_key_error(self):
         with self.assertRaises(KeyError):
