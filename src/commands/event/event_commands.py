@@ -88,6 +88,8 @@ def _reply_after_save(event: DiscordEvent, aws_services: AWSServices, saved: Eve
         # dates for a standalone event, images only for a series.
         "kind": saved.kind,
         "event_type": saved.event_type,
+        # An online record's dates follow the start.gg events for its games.
+        "games": saved.games,
         "event_url": saved.event_url,
         "slug": event_helper.startgg_slug(saved.event_url),
         # Set when the link is a short link: the worker finds the slug first.
@@ -237,7 +239,7 @@ def _save_edit(config: BotConfig, event: DiscordEvent, aws_services: AWSServices
     if saved.event_url != previous_link:
         # What start.gg said about the old link is gone with it.
         saved.icon_url = saved.banner_url = saved.synced_at = None
-        saved.current_start_at = saved.current_end_at = None
+        saved.current_start_at = None
         # A major's or regional's dates are its old tournament's until the lookup.
         if saved.kind == event_model.STANDALONE and saved.event_type != event_model.ONLINE:
             saved.start_at = saved.end_at = None

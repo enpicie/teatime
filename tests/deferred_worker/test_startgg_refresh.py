@@ -152,7 +152,8 @@ class TestARun(RefreshCase):
         self.assertEqual(counts, {"refreshed": 5, "unchanged": 0, "failed": 1, "changed": 0, "skipped": 3})
         for event_id in ("series", "srtour"):
             stored = self.stored(event_id)
-            self.assertEqual((stored["current_start_at"], stored["current_end_at"]), (START_AT, END_AT))
+            self.assertEqual(stored["current_start_at"], START_AT)
+            self.assertNotIn("current_end_at", stored)
             self.assertNotIn("start_at", stored)
             self.assertEqual(stored["updated_at"], "2026-12-01T00:00:00Z")
         self.assertEqual(self.stored("series")["event_url"], "https://www.start.gg/midweekmelty")
@@ -269,6 +270,56 @@ class TestBadPaths(RefreshCase):
         with patch.object(startgg_refresh.startgg_lookup, "refresh_event", side_effect=boom_once):
             counts = self.run_refresh()
         self.assertEqual((counts["failed"], counts["refreshed"]), (1, 1))
+
+
+class TestGamesAndTheLegacyEnd(RefreshCase):
+    """The live table after 1.2.1's deploy: Midweek Melting as 1.2.0 left it
+    (games both, a current start and the old current end, read 2026-12-02),
+    an online Type Lumina event, and a major, over Midweek Melting 50's shape."""
+    def setUp(self):
+        super().setUp()
+        self.put(
+            _record("1kroo9", "series", "online", "https://www.start.gg/midweekmelty", games=["aacc", "lumina"],
+                    current_start_at="2026-12-03T01:30:00Z", current_end_at="2026-12-04T04:30:00Z",
+                    synced_at="2026-12-02T09:00:00Z"),
+            _record("lumcup", "standalone", "online", "https://www.start.gg/tournament/midweek-melting-50",
+                    games=["lumina"]),
+            _record("major1", "standalone", "major", "https://www.start.gg/tournament/midweek-melting-50"),
+        )
+        events = [{"startAt": 1796261400, "videogame": {"id": 22407}},   # 2026-12-03T01:30:00Z
+                  {"startAt": 1796347800, "videogame": {"id": 36865}}]   # 2026-12-04T01:30:00Z
+        midweek = {**_tournament("midweek-melting-50", start=1796261400, end=1796358600, short_slug="midweekmelty"),
+                   "events": events}
+        self.tournaments.update({"midweekmelty": midweek, "midweek-melting-50": midweek})
+
+    def run_at(self, now):
+        with patch.object(startgg_refresh.startgg_lookup, "_now", return_value=now):
+            return self.run_refresh()
+
+    def test_the_run_writes_game_aware_dates_and_drops_the_old_current_end(self):
+        counts = self.run_at("2026-12-02T12:00:00Z")
+        self.assertEqual((counts["refreshed"], counts["failed"]), (3, 0))
+        series = self.stored("1kroo9")
+        self.assertEqual(series["current_start_at"], "2026-12-03T01:30:00Z")
+        self.assertNotIn("current_end_at", series)
+        self.assertEqual((self.stored("lumcup")["start_at"], self.stored("lumcup")["end_at"]),
+                         ("2026-12-04T01:30:00Z", "2026-12-04T04:30:00Z"))
+        self.assertEqual((self.stored("major1")["start_at"], self.stored("major1")["end_at"]),
+                         ("2026-12-03T01:30:00Z", "2026-12-04T04:30:00Z"))
+        for event_id in ("1kroo9", "lumcup", "major1"):
+            record_invariant.assert_clean(self, self.stored(event_id))
+
+    def test_a_day_later_a_series_with_both_games_moves_to_the_lumina_event(self):
+        self.run_at("2026-12-03T12:00:00Z")
+        self.assertEqual(self.stored("1kroo9")["current_start_at"], "2026-12-04T01:30:00Z")
+
+    def test_a_failed_lookup_leaves_the_old_end_for_the_next_success(self):
+        self.tournaments["midweekmelty"] = requests.ConnectionError("down")
+        self.run_at("2026-12-02T12:00:00Z")
+        self.assertEqual(self.stored("1kroo9")["current_end_at"], "2026-12-04T04:30:00Z")
+        self.tournaments["midweekmelty"] = self.tournaments["midweek-melting-50"]
+        self.run_at("2026-12-02T12:00:00Z")
+        self.assertNotIn("current_end_at", self.stored("1kroo9"))
 
 
 class _PagedTable:

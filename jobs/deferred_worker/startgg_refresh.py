@@ -113,7 +113,7 @@ def run(table) -> dict:
         try:
             result = startgg_lookup.refresh_event(
                 table, str(item["PK"]).removeprefix(startgg_lookup.PK_ORG_PREFIX), event_id, item["kind"],
-                item["type"], item["event_url"], slug, short_name)
+                item["type"], item["games"], item["event_url"], slug, short_name)
         except Exception as e:
             logger.warning(f"[startgg_refresh] failed event={event_id}: {type(e).__name__}")
             counts["failed"] += 1

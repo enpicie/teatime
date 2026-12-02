@@ -42,8 +42,20 @@ _STARTGG_SHORT_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,99}$")
 
 # Tournament.images(type: String): [Image], Image { url: String, type: String }
 # (https://developer.start.gg/reference/tournament.doc.html, image.doc.html).
+# start.gg's videogame id for each of Teatime's game codes (docs/events-design.md,
+# section 3.8). These are start.gg's ids: another platform would need its own map.
+# The names start.gg gives them: 22407 "Melty Blood Actress Again Current Code",
+# 36865 "Melty Blood: Type Lumina" (read 2026-12-02).
+# MIRROR: src/database/models/event.py GAMES — keep in sync (every code has an id).
+STARTGG_VIDEOGAME_IDS = {"aacc": 22407, "lumina": 36865}
+
+# The tournament's events are asked for only for these games, at most this
+# many in one answer (Tournament.events(limit:, filter:)). A tournament with
+# more is read from the events it gave, and the log says so.
+EVENT_LIMIT = 50
+
 TOURNAMENT_QUERY = """
-    query TournamentDatesAndImages($slug: String) {
+    query TournamentDatesAndImages($slug: String, $videogameIds: [ID], $eventLimit: Int) {
         tournament(slug: $slug) {
             slug
             shortSlug
@@ -52,6 +64,12 @@ TOURNAMENT_QUERY = """
             images {
                 url
                 type
+            }
+            events(limit: $eventLimit, filter: {videogameId: $videogameIds}) {
+                startAt
+                videogame {
+                    id
+                }
             }
         }
     }
@@ -74,6 +92,9 @@ class Tournament:
     isn't allowed, is None."""
     slug: str
     short_slug: Optional[str] = None
+    # (start.gg videogame id, start) of each of its events for Teatime's games;
+    # a start is None when start.gg gives none. An event has no end on start.gg.
+    events: tuple = ()
     start_at: Optional[str] = None
     end_at: Optional[str] = None
     icon_url: Optional[str] = None
@@ -201,7 +222,8 @@ def _get_tournament(slug: str) -> Tournament:
     try:
         response = requests.post(
             STARTGG_API_URL,
-            json={"query": TOURNAMENT_QUERY, "variables": {"slug": slug}},
+            json={"query": TOURNAMENT_QUERY, "variables": {
+                "slug": slug, "videogameIds": sorted(STARTGG_VIDEOGAME_IDS.values()), "eventLimit": EVENT_LIMIT}},
             headers=headers,
             timeout=10,
         )
@@ -222,6 +244,10 @@ def _get_tournament(slug: str) -> Tournament:
     start_at = _to_utc(tournament.get("startAt"))
     end_at = _to_utc(tournament.get("endAt"))
     images = _image_urls(tournament.get("images"))
+    events = _game_events(tournament.get("events"))
+    if len(events) >= EVENT_LIMIT:
+        logger.warning(f"[startgg] tournament slug={slug!r} gave {len(events)} game events, the most asked for; "
+                       "using those")
     return Tournament(
         slug=found_slug if _STARTGG_SLUG_PATTERN.match(found_slug) else slug,
         short_slug=tournament.get("shortSlug") if isinstance(tournament.get("shortSlug"), str) else None,
@@ -230,4 +256,19 @@ def _get_tournament(slug: str) -> Tournament:
         end_at=max(start_at, end_at or start_at) if start_at else None,
         icon_url=images.get(ICON_IMAGE_TYPE),
         banner_url=images.get(BANNER_IMAGE_TYPE),
+        events=events,
     )
+
+
+def _game_events(events: object) -> tuple:
+    """((videogame id, start), ...) for each event that names a videogame id;
+    anything that isn't a list of events is none."""
+    found = []
+    for event in events if isinstance(events, list) else []:
+        videogame = event.get("videogame") if isinstance(event, dict) else None
+        try:
+            videogame_id = int((videogame or {}).get("id"))
+        except (TypeError, ValueError):
+            continue
+        found.append((videogame_id, _to_utc(event.get("startAt"))))
+    return tuple(found)

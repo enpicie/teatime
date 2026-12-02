@@ -14,6 +14,7 @@ MAJOR = "major"
 REGIONAL = "regional"
 
 # Game codes, in the order every stored list keeps (section 2.3).
+# MIRROR: jobs/deferred_worker/worker_startgg_api.py STARTGG_VIDEOGAME_IDS keys — keep in sync.
 AACC = "aacc"
 LUMINA = "lumina"
 GAMES = (AACC, LUMINA)
@@ -32,8 +33,8 @@ class Event(SubscriptableMixin):
     `start_at` / `end_at` in UTC (2027-02-14T15:00:00Z): an online event's
     from start.gg when its link is a start.gg one and the lookup works, else
     typed in its `timezone` (an IANA name); a major's or regional's only from
-    start.gg. A series instead has `current_start_at` / `current_end_at`: the
-    dates of the edition its link leads to now, only ever from start.gg.
+    start.gg. A series instead has `current_start_at`: when the edition its
+    link leads to now starts, only ever from start.gg.
     `synced_at` is when start.gg was last read for any record.
     `games` is a list of game codes; the organizer is the creator. Any event may have `icon_url` and `banner_url`, only ever from
     start.gg. A record written by hand may hold anything, so every field is
@@ -59,7 +60,6 @@ class Event(SubscriptableMixin):
         TIMEZONE = "timezone"
         # MIRROR: jobs/deferred_worker/startgg_lookup.py DATE_FIELDS, SYNCED_AT — keep in sync.
         CURRENT_START_AT = "current_start_at"
-        CURRENT_END_AT = "current_end_at"
         SYNCED_AT = "synced_at"
         DESCRIPTION = "description"
         EVENT_URL = "event_url"
@@ -84,7 +84,6 @@ class Event(SubscriptableMixin):
     end_at: Optional[str] = field(default=None, metadata={'db_key': Keys.END_AT})
     timezone: Optional[str] = field(default=None, metadata={'db_key': Keys.TIMEZONE})
     current_start_at: Optional[str] = field(default=None, metadata={'db_key': Keys.CURRENT_START_AT})
-    current_end_at: Optional[str] = field(default=None, metadata={'db_key': Keys.CURRENT_END_AT})
     synced_at: Optional[str] = field(default=None, metadata={'db_key': Keys.SYNCED_AT})
     description: Optional[str] = field(default=None, metadata={'db_key': Keys.DESCRIPTION})
     event_url: Optional[str] = field(default=None, metadata={'db_key': Keys.EVENT_URL})
@@ -120,7 +119,6 @@ class Event(SubscriptableMixin):
             end_at=record.get(cls.Keys.END_AT),
             timezone=record.get(cls.Keys.TIMEZONE),
             current_start_at=record.get(cls.Keys.CURRENT_START_AT),
-            current_end_at=record.get(cls.Keys.CURRENT_END_AT),
             synced_at=record.get(cls.Keys.SYNCED_AT),
             description=record.get(cls.Keys.DESCRIPTION),
             event_url=record.get(cls.Keys.EVENT_URL),

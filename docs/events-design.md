@@ -6,7 +6,8 @@ was run once by hand; all three records satisfy the invariant (2.7). `/event-lis
 Discord. Noah's priority, 2026-12-02: "making sure the command behavior still works well and that the
 data in the database is clean and populated". Still to do in Discord: the first live saves (section 6).
 The read API (section 4) is designed and **held**. The start.gg refresh (3.8) was approved on
-2026-12-02 and is built; the rest of the earlier sync proposal is not (Appendix B).
+2026-12-02 and is built; the rest of the earlier sync proposal is not (Appendix B). **1.2.1**, game-aware
+dates for online records (3.8), is built on branch `game-aware-dates` and not released (section 6).
 
 How to read it:
 
@@ -114,10 +115,10 @@ Current Code", "Type Lumina", or "Both" and now game is an added field on any ev
 | `organizer_discord_id` | ✓ | ✓ | ✓ | the creator's Discord id, 17–20 digits; never changes | bot |
 | `organizer_name` | ✓ | ✓ | ✓ | the creator's display name, 1–80; refreshed when the owner saves | bot |
 | `frequency` | required | never | never | free text up to 60 | typed (form) |
-| `start_at` | never (see `current_start_at`) | needed to be listed | needed to be listed | UTC `2027-02-14T15:00:00Z` | Online event: start.gg if its link is a start.gg one and the lookup works, else typed (2.5). Major, Regional: start.gg only |
+| `start_at` | never (see `current_start_at`) | needed to be listed | needed to be listed | UTC `2027-02-14T15:00:00Z` | Online event: start.gg if its link is a start.gg one and the lookup works (the start of the tournament's soonest upcoming event for its game(s), 3.8), else typed (2.5). Major, Regional: the tournament's own start, from start.gg only |
 | `end_at` | never | with `start_at` | with `start_at` | the same form, on or after `start_at`; `start_at` when no end is known | the same |
 | `timezone` | never | required | never | the IANA zone chosen in the form (2.5): which zone the organizer typed the dates in | typed (form) |
-| `current_start_at`, `current_end_at` | with a start.gg link | never | never | UTC; the start and end of the tournament its `event_url` leads to now; together or neither; `current_end_at` = `current_start_at` when start.gg gives no end; may be in the past; removed when the link changes or a lookup finds the tournament has no dates; kept on a failed lookup | start.gg (3.8) |
+| `current_start_at` | with a start.gg link | never | never | UTC; when the edition its `event_url` leads to now starts: the start of that tournament's soonest upcoming start.gg event for the series' game(s), else the tournament's start (3.8); may be in the past; removed when the link changes or a lookup finds no dates; kept on a failed lookup | start.gg (3.8) |
 | `synced_at` | with a start.gg link | with a start.gg link | with a start.gg link | UTC time of the last successful start.gg lookup, at save or scheduled; removed when the link changes | start.gg (3.8) |
 | `description` | ✓ | ✓ | ✓ | optional, up to 500, newlines kept | typed (form) |
 | `event_url` | optional | optional | required; a start.gg tournament or short link to get dates | link rule; a start.gg link is cleaned (3.5) | typed (form) |
@@ -142,7 +143,19 @@ they were typed (2.5). Readers may ignore it; times are UTC either way.
 **A series' current edition.** Noah, 2026-12-02: "yes the scan of a startgg url should get the date of
 the current event at that url"; on the names: "we shouldnt label it next, but i think current is
 better since it corresponds to what's at the url at present". A series never has `start_at` /
-`end_at`; its `current_*` dates say what its link leads to now.
+`end_at`; its `current_start_at` says when what its link leads to now starts.
+
+**Game-aware dates.** Noah, 2026-12-02: "for getting the current date for an event, we should take
+into account what game the event is for. technically, this could cause difficulties as a startgg
+tournament could have multiple events for a game. however, we will choose to get the date for the
+soonest upcoming event for the determined game (AACC or Lumina, soonest between the two if both).
+[another of Noah's tools] has the game ids for lumina and aacc in its list for startgg. the config that stores these
+ids should denote them as startgg ids since parrygg may be a future update". Asked which records:
+"online only,, both series and standalone". On a series' end: "no need to have an end. in th ese
+cases, start is what's important. we are interested in what's upcoming" (bracketed words replace a
+site's name), so a series has no
+current end (1.2.1 removes `current_end_at`). With no event for the record's game(s) in the
+tournament: the tournament's dates. Majors and Regionals keep the tournament's own dates.
 
 **An Online event may have no start.gg link and no start.gg dates.** Noah, 2026-12-01: "standalone
 online events won't always have a startgg link and thus manual date input would be relevant."
@@ -176,11 +189,13 @@ table above.
 - `timezone` (Online events only) says which zone the organizer typed the dates in; the times are
   still UTC, and readers may ignore it.
 - A series has `frequency` and never `start_at` / `end_at`. A series with a start.gg link may have
-  `current_start_at` / `current_end_at`: the dates of the edition its link leads to now, possibly
-  past. `synced_at` (any record with a start.gg link) is when start.gg was last read; it changes
+  `current_start_at`: when the edition its link leads to now starts (its game's soonest upcoming
+  start.gg event, else the tournament's start), possibly past. A series has no current end. `synced_at` (any record with a start.gg link) is when start.gg was last read; it changes
   weekly, so a reader that rescans on any stream record rescans at least weekly. A standalone record without
-  `start_at` has no dates yet. An Online event never has `community_url`, and may have no start.gg link and no start.gg dates. A
-  Major's or Regional's dates come only from start.gg.
+  `start_at` has no dates yet. An Online event never has `community_url`, and may have no start.gg
+  link and no start.gg dates; with a start.gg link, its `start_at` is its game's soonest upcoming
+  start.gg event (else the tournament's start) and its `end_at` the tournament's end when that is
+  later, else its start. A Major's or Regional's dates are the tournament's own, only from start.gg.
 - All text is plain text: render it as text, never HTML. Ignore attributes not in the table,
   including the old `organizer_id`, `host_discord_id`, `host_name`.
 - Changes: the table's stream is `KEYS_ONLY` (2.8): each record carries only the changed item's `PK`
@@ -231,7 +246,7 @@ An Online series (organizer, frequency, image and current values illustrative):
   "community_url": "https://discord.gg/example",
   "icon_url": "https://images.start.gg/images/tournament/1/image-a.png",
   "banner_url": "https://images.start.gg/images/tournament/1/image-b.png",
-  "current_start_at": "2026-12-02T01:30:00Z", "current_end_at": "2026-12-03T04:30:00Z",
+  "current_start_at": "2026-12-03T01:30:00Z",
   "synced_at": "2026-12-06T10:00:04Z",
   "created_at": "2026-12-01T03:12:44Z", "updated_at": "2026-12-01T03:12:44Z"
 }
@@ -267,9 +282,9 @@ four `kind`/`type` pairs, `games` (`["aacc"]`, `["lumina"]` or `["aacc", "lumina
 legacy one. In addition: a series has `frequency` and no `start_at` / `end_at`; a standalone event has no
 `frequency`, and `start_at` and `end_at` together or neither, `end_at` on or after `start_at`; an
 Online event has `timezone` (one of 2.5's zones) and no `community_url`; no other record has
-`timezone`; only a series has `current_start_at` / `current_end_at`, together or neither, the end on
-or after the start; `synced_at` is a UTC time; neither the `current_*` dates nor `synced_at` without
-a start.gg link; every link passes the link rule and every image the image rule. The tests check every
+`timezone`; only a series has `current_start_at`; no record has `current_end_at` (until the first
+refresh after 1.2.1's deploy removes it, Appendix A.4); `synced_at` is a UTC time; neither
+`current_start_at` nor `synced_at` without a start.gg link; every link passes the link rule and every image the image rule. The tests check every
 record the bot writes after every test, and every record the worker writes, against this
 (`tests/record_invariant.py`).
 
@@ -448,7 +463,7 @@ the reply into the result. The token lives in Secrets Manager (`teatime-startgg-
 
 **Replies after a save.** `Saved: <name> (<region>, <type label>, <games>)`, then
 `Organized by <organizer name>`, then frequency or dates as Discord timestamps (`<t:UNIX:f>`); for a
-series whose tournament has dates, a line `Current edition on start.gg: <dates>`; then notes, with an
+series with a current start, a line `Current edition on start.gg: <start>`; then notes, with an
 **Edit details** button.
 
 ### 3.6 Removing
@@ -488,8 +503,11 @@ sight; the behaviour is the default.
 | start.gg unreachable, no such tournament, link leads to none, no dates yet, token not set | nothing written by the lookup; reply shows dates kept and the reason |
 | The record changed or was removed during the lookup | "That event was removed, or its link or type changed…"; nothing written |
 | Remove pressed on a record already gone | "I couldn't find that event…" |
-| A series saved with a start.gg link whose tournament has dates | the reply adds "Current edition on start.gg: <dates>" |
-| A tournament with no dates | a standalone event: a failed lookup, its dates kept; a series: its `current_*` dates removed, images and `synced_at` written |
+| A series saved with a start.gg link that gives it a current start | the reply adds "Current edition on start.gg: <start>" (start only) |
+| A tournament with no dates (and, for an online record, no event for its game with a start) | a standalone event: a failed lookup, its dates kept; a series: its `current_start_at` removed, images and `synced_at` written |
+| An online record whose tournament has no event for its game(s), or only ones with no start | the tournament's dates |
+| An online record whose game's events have all started | the most recent one's start (a past date) |
+| A tournament gives as many game events as asked for (50) | those are used, and the log says the answer may be cut short |
 | A short link neither the API nor the website redirect resolves | nothing written; at save the reply says the link doesn't lead to a tournament; scheduled, counted `failed` |
 | Scheduled refresh: a record changed or removed mid-run | nothing written to it; counted `changed`, logged by id |
 | Scheduled refresh: start.gg down for the whole run, or the token missing | every due record counted `failed` and logged by id with the reason; nothing written |
@@ -504,16 +522,44 @@ made. this will always be helpful for knowing a bit more about the current state
 short url".
 
 **One function, two callers.** `refresh_event` (`jobs/deferred_worker/startgg_lookup.py`) finds the
-tournament a record's `event_url` leads to, reads its `slug`, `startAt`, `endAt` and
-`images { url type }` in one query
-([start.gg Tournament](https://developer.start.gg/reference/tournament.doc.html)), and makes one
-write, only if the record still exists with the same `event_url`, `kind` and `type`:
+tournament a record's `event_url` leads to, reads its `slug`, `shortSlug`, `startAt`, `endAt`,
+`images { url type }` and its events for Teatime's games (`startAt` and `videogame { id }`) in one
+query ([start.gg Tournament](https://developer.start.gg/reference/tournament.doc.html)), and makes
+one write, only if the record still exists with the same `event_url`, `kind` and `type`:
 
 - every record: each image the tournament has (removing each it lacks), and `synced_at`;
-- a standalone event: `start_at` / `end_at` (a tournament with no dates is a failed lookup); a short
-  link on it becomes the tournament's own link, as before;
-- a series: `current_start_at` / `current_end_at`, removed when the tournament has no dates; its
-  link never changes.
+- a series: `current_start_at` (game-aware, below), removed when there is none; any old
+  `current_end_at` removed (Appendix A.4); its link never changes;
+- an Online event: `start_at` (game-aware) and `end_at` (below); a Major or Regional: the
+  tournament's own `startAt` / `endAt`, unfiltered by game. A standalone event that would get no
+  start is a failed lookup. A short link on a standalone event becomes the tournament's own link,
+  as before.
+
+**Game-aware dates** (Noah's rulings, 2.4), for an online record, a series or an Online event:
+
+- **The games' start.gg ids:** `STARTGG_VIDEOGAME_IDS = {"aacc": 22407, "lumina": 36865}` in
+  `jobs/deferred_worker/worker_startgg_api.py`, named as start.gg's ids (another platform would get
+  its own map). start.gg's names for them, read by the caller on 2026-12-02: 22407 "Melty Blood
+  Actress Again Current Code", 36865 "Melty Blood: Type Lumina". A test pins that every game code has
+  an id.
+- **The pick:** among the tournament's events whose videogame is one of the record's games, the one
+  with the earliest `startAt` that is still ahead of now (the lookup's clock); with both games, the
+  soonest across both. An event with no `startAt` is ignored. A start.gg event has a start and no
+  end ([start.gg Event](https://developer.start.gg/reference/event.doc.html)).
+- **No event for its game(s):** the tournament's dates (Noah's ruling).
+- **Events for its game, all started — Default (amendable):** the most recent one's start, a past
+  date, which readers already handle; not the tournament's start.
+- **An Online event's end — Default (amendable):** the tournament's `endAt` when it is on or after
+  the picked start, else the start. Only the start is game-aware; the invariant still wants
+  `start_at` and `end_at` together, and the tournament's end is real information.
+- **How many events:** the query asks only for Teatime's games' events
+  (`events(limit: 50, filter: {videogameId: [22407, 36865]})`;
+  [EventFilter](https://developer.start.gg/reference/eventfilter.doc.html)), so other games' events
+  never count against the limit; at about two objects per event that stays far under start.gg's
+  1000 objects a request ([Rate Limits](https://developer.start.gg/docs/rate-limits/)). **Default
+  (amendable):** a tournament that gives 50 is read from those 50, and the log says the answer may
+  be cut short. (On 2026-12-02, Frosty Faustings XIX's 43 events included one each for AACC and
+  Type Lumina; Midweek Melting 50 has one of each; House Party one AACC event.)
 
 A failed lookup writes nothing. **Default (amendable):** neither caller touches `updated_at`, which
 is the last save by an organizer; `synced_at` is the last read of start.gg. (Before this, the
@@ -544,7 +590,7 @@ the deferred worker's zip and layer (no pipeline change), handler `startgg_refre
 - **When:** weekly, Sundays at 10:00 UTC, `cron(0 10 ? * SUN *)`. Noah, 2026-12-02: "im thinking
   right now weekly sunday 4am CT job", then "Yes, weekly Sunday". A rule's cron is UTC only, so
   10:00 UTC is 4am Central in winter and 5am in summer (**Default (amendable)**: 09:00 UTC would be
-  3am and 4am). Between runs a series' `current_*` dates can be up to a week behind its link; a save
+  3am and 4am). Between runs a series' `current_start_at` can be up to a week behind its link; a save
   through `/series-edit` refreshes them at once. (AWS's
   [scheduled-rule cron format](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-scheduled-rule-pattern.html):
   six fields, UTC, `?` in day-of-month when day-of-week is given; its examples include
@@ -700,6 +746,26 @@ A release with the schedule and without the policy fails at `terraform apply`.
 - **Command registration:** yes (above). **Command deletion:** `/event-list`, by hand.
 - **After the deploy:** release steps 2–5 above.
 
+### 1.2.1 — game-aware dates (built on `game-aware-dates`, not released)
+
+- **Code:** the lookup reads the tournament's events for Teatime's games; online records take their
+  game's soonest upcoming event (3.8); `current_end_at` removed from the model, the invariant and
+  the worker's writes, which also remove a leftover one (Appendix A.4); a series' reply shows its
+  current start only.
+- **Tests:** the pick for AACC, Type Lumina and both on Midweek Melting 50's shape; majors and
+  regionals untouched by games; no event for the game; all its events past; an event with no start;
+  many events for other games; as many game events as asked for; an Online event's end both ways;
+  the leftover `current_end_at` removed by the refresh and by `/series-edit`, kept by a failed
+  lookup; a job queued without games; the scheduled job over a mix; the invariant after every
+  worker write.
+- **Infrastructure, pipeline, command registration:** none change (the release re-registers the
+  same commands).
+- **After the deploy:**
+  1. Run the refresh once by hand (3.8): it writes game-aware dates and removes Midweek Melting's
+     `current_end_at`. Its summary line should show no failures.
+  2. Check Midweek Melting's record: `current_start_at` the start of Midweek Melting 50's soonest
+     upcoming AACC or Type Lumina event, and no `current_end_at`.
+
 ### Release 2 — the read API: held (section 4)
 
 ## 7. Open for Noah
@@ -712,6 +778,10 @@ A release with the schedule and without the policy fails at `terraform apply`.
 5. **An Online event's stored `timezone` (2.4, 2.5):** confirm. It adds one attribute to the schema
    already handed to readers. Without it, the edit form can only guess the zone the dates were typed
    in, and an organizer who corrects the dropdown would shift the times.
+
+6. **1.2.1's defaults (3.8):** all of a game's events past gives the most recent one's start; an
+   Online event's end is the tournament's end when later than the picked start; a tournament giving
+   50 game events is read from those 50.
 
 Closed by the 2026-12-02 rulings: whether an Online event's organizer could be cleared (the
 organizer is now always the creator).
@@ -809,7 +879,7 @@ with its `kind`, `type`, `games` and `start_at` (`aws dynamodb scan`). Then:
   untouched; if permanent, remove them or recreate them as series.
 - **If permanent:** run the reverse for every item that has `kind`.
 
-An edit on 1.1.8 also drops a series' `current_*` dates and `synced_at`; the first refresh after
+An edit on 1.1.8 also drops a series' `current_start_at` and `synced_at`; the first refresh after
 rolling forward writes them again. Rolling back removes the scheduled refresh with its Terraform.
 The stream and `prevent_destroy` are untouched by a code rollback.
 
@@ -831,6 +901,23 @@ fields and require `frequency` for `online` and `event_url` for majors and regio
 "Left out" only hides; the last row shows an event to an AACC-only audience. **Default
 (amendable):** no Type Lumina–only event is added until every site that reads the table filters on
 `games`. Noah populates events himself, so this is a rule for him, not code.
+
+### A.4 The leftover `current_end_at` (1.2.1)
+
+1.2.0 stored a series' `current_end_at`; 1.2.1 drops it. The caller's read on 2026-12-02 found one:
+Midweek Melting (`current_start_at` 2026-12-03T01:30:00Z, `current_end_at` 2026-12-04T04:30:00Z).
+
+**Decision: no hand fix; both writers remove it.** Every write the refresh makes to a series removes
+`current_end_at` (a no-op once none is left), and the refresh's completeness check never looked at
+it, so the record isn't skipped. The by-hand refresh after the deploy (section 6) clears it. If an
+organizer saves the series through `/series-edit` first, the bot rewrites the whole item from its
+model, which no longer has the field, so the save drops it too, keeps `current_start_at`, and the
+lookup that follows sets it game-aware. A failed lookup leaves it until the next success. Nothing
+can strand the record or write an unclean one; a hand fix would add a step that, if missed, leaves
+the record failing the invariant until the next save or refresh anyway.
+
+Rolling back to 1.2.0 is harmless: its refresh writes a series' `current_end_at` again, and its
+model reads it.
 
 ---
 

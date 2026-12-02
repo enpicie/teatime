@@ -328,17 +328,28 @@ class TestSeries(EventTestCase):
         self.add_series({**SERIES_DETAILS, "event_url": "https://www.start.gg/midweekmelty"})
         self.queued()
         self.table.update_item(Key=self.key(self.ref()),
-                               UpdateExpression="SET icon_url = :i, current_start_at = :s, current_end_at = :e, synced_at = :t",
-                               ExpressionAttributeValues={":i": ICON, ":s": START_AT, ":e": END_AT,
-                                                          ":t": "2026-12-02T09:00:00Z"})
+                               UpdateExpression="SET icon_url = :i, current_start_at = :s, synced_at = :t",
+                               ExpressionAttributeValues={":i": ICON, ":s": START_AT, ":t": "2026-12-02T09:00:00Z"})
 
     def test_saving_on_the_same_link_keeps_what_start_gg_said(self):
         self._series_synced()
         modal = self.run_command("series-edit", {"series": self.ref()})
         self.submit(modal["data"]["custom_id"], fill(modal, prefilled(modal)))
         [saved] = self.events()
-        self.assertEqual((saved["current_start_at"], saved["current_end_at"], saved["synced_at"], saved["icon_url"]),
-                         (START_AT, END_AT, "2026-12-02T09:00:00Z", ICON))
+        self.assertEqual((saved["current_start_at"], saved["synced_at"], saved["icon_url"]),
+                         (START_AT, "2026-12-02T09:00:00Z", ICON))
+
+    def test_saving_a_series_1_2_0_left_with_a_current_end_drops_it(self):
+        # Midweek Melting as 1.2.0 left it, edited before the first refresh after the 1.2.1 deploy.
+        self._series_synced()
+        self.table.update_item(Key=self.key(self.ref()), UpdateExpression="SET current_end_at = :e",
+                               ExpressionAttributeValues={":e": END_AT})
+        self.assertEqual(len(self.choices("series-edit", "series")), 1)  # still editable
+        modal = self.run_command("series-edit", {"series": self.ref()})
+        self.submit(modal["data"]["custom_id"], fill(modal, prefilled(modal)))
+        [saved] = self.events()
+        self.assertNotIn("current_end_at", saved)
+        self.assertEqual(saved["current_start_at"], START_AT)
 
     def test_changing_the_link_removes_what_start_gg_said(self):
         for link in ("https://www.start.gg/tournament/melty-weekly-12", "https://challonge.com/melty"):
@@ -349,7 +360,7 @@ class TestSeries(EventTestCase):
                 modal = self.run_command("series-edit", {"series": self.ref()})
                 self.submit(modal["data"]["custom_id"], fill(modal, {**prefilled(modal), "event_url": link}))
                 [saved] = self.events()
-                for absent in ("current_start_at", "current_end_at", "synced_at", "icon_url"):
+                for absent in ("current_start_at", "synced_at", "icon_url"):
                     self.assertNotIn(absent, saved)
 
     def test_the_edit_details_button_opens_the_series_form(self):
