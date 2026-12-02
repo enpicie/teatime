@@ -142,7 +142,10 @@ class EventTestCase(unittest.TestCase):
         return sorted((i["PK"], i["SK"], tuple(sorted(i.items()))) for i in self.table.scan()["Items"])
 
     def queued(self):
+        """The jobs queued since the last call, taken off the queue."""
         messages = self.queue.receive_messages(MaxNumberOfMessages=10)
+        for m in messages:
+            m.delete()
         return [json.loads(m.body) for m in messages]
 
     def add(self, event_type="online", details=None, region="north-america", user_id=ORGANIZER, organizer=DEFAULT):
@@ -196,7 +199,6 @@ class TestAddOnline(EventTestCase):
         for link, slug, short_name in (("https://start.gg/tournament/Melty-Mondays/details", "melty-mondays", None),
                                        ("https://www.start.gg/midweekmelty", None, "midweekmelty")):
             with self.subTest(link=link):
-                self.queue.purge()
                 response = self.add(details={**ONLINE_DETAILS, "event_url": link})
                 self.assertEqual(response["data"]["content"], bot_messages.SAVING)
                 [job] = self.queued()
@@ -211,7 +213,6 @@ class TestAddOnline(EventTestCase):
     def test_an_online_event_with_another_link_replies_at_once(self):
         for link in ("https://challonge.com/melty-mondays", "https://www.start.gg/league/melty-league/details", ""):
             with self.subTest(link=link):
-                self.queue.purge()
                 response = self.add(details={**ONLINE_DETAILS, "event_url": link})
                 self.assertIn("Organized by Melty NA · Every Monday", response["data"]["content"])
                 self.assertEqual(self.queued(), [])
