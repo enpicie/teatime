@@ -42,6 +42,18 @@ def assert_clean(test: unittest.TestCase, item: dict):
         if "start_at" in item:
             test.assertRegex(item["start_at"], UTC_TIME)
             test.assertGreaterEqual(item["end_at"], item["start_at"])
+    # What only start.gg writes: a series' current edition's dates, together,
+    # and when start.gg was last read; neither without a start.gg link.
+    test.assertEqual("current_start_at" in item, "current_end_at" in item)
+    if "current_start_at" in item:
+        test.assertEqual(pair[0], "series")
+        test.assertRegex(item["current_start_at"], UTC_TIME)
+        test.assertGreaterEqual(item["current_end_at"], item["current_start_at"])
+    if "synced_at" in item:
+        test.assertRegex(item["synced_at"], UTC_TIME)
+    if not event_helper.has_startgg_link(item.get("event_url")):
+        for key in ("current_start_at", "current_end_at", "synced_at"):
+            test.assertNotIn(key, item)
     if pair == ("standalone", "online"):
         test.assertNotIn("community_url", item)
         test.assertIn(item["timezone"], event_helper.TIMEZONES)

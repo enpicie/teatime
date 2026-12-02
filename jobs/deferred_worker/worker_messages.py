@@ -11,6 +11,7 @@ NO_DATES = (
 )
 NO_IMAGES = "I couldn't get its images from start.gg: {reason}. Save again to retry."
 DATES_FROM_STARTGG = "Dates come from start.gg for this link."
+CURRENT_EDITION = "Current edition on start.gg: {dates}"
 DATES_KEPT = (
     "I couldn't check start.gg for changes: {reason}. "
     "I kept the dates it had; save again to retry."

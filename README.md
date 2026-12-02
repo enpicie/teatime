@@ -224,6 +224,14 @@ lookup can take longer. So saving an event with a start.gg link is split in two:
    still exists with the same link, kind and type, and edits the "Saving…" reply
    into the result.
 
+The same refresh also runs on a schedule: an EventBridge rule runs a second
+Lambda from the worker's zip (`startgg_refresh.handler`) daily at 09:00 UTC,
+which re-reads start.gg for every linked series and every standalone event
+that hasn't ended, and stamps `synced_at` (design doc, section 3.8). A series
+gets the dates of the edition its link leads to now, as `current_start_at` /
+`current_end_at`. Its Terraform is `terraform/infra/startgg_refresh.tf`, and it
+needs the deploy role to have EventBridge permissions (design doc, section 6).
+
 The edit is authenticated by the interaction's own token, which is valid for
 15 minutes, so the worker doesn't need the bot token. The worker is packaged
 on its own and **cannot import `src/`**. Code needed on both sides is copied,

@@ -4,15 +4,15 @@ Status: **approved to build release 1, 2026-12-01** (Noah: "you can go ahead and
 design changed by Noah on 2026-12-02** before release. Release 1 (sections 2–3 and the stream, 2.8)
 is built on branch `event-kinds-games`, not yet released. Noah's priority, 2026-12-02: "making sure
 the command behavior still works well and that the data in the database is clean and populated".
-The read API (section 4) is designed and **held**. The start.gg sync (Appendix B) is **proposed, not
-approved**.
+The read API (section 4) is designed and **held**. The start.gg refresh (3.8) was approved on
+2026-12-02 and is built; the rest of the earlier sync proposal is not (Appendix B).
 
 How to read it:
 
 - Quotes from Noah are his decisions, with their dates.
 - **Default (amendable)** marks a choice made while writing or building; each can be changed.
 - Sections 1–7 are what a builder needs. **Appendix A** holds one-time steps (migration, rollback,
-  the change-over for sites); they expire once done. **Appendix B** is the unapproved sync.
+  the change-over for sites); they expire once done. **Appendix B** notes what of the earlier sync proposal stays unapproved.
 - Teatime names no consuming site. Sites are "sites that read the table".
 
 ## 1. What Teatime is for
@@ -113,14 +113,16 @@ Current Code", "Type Lumina", or "Both" and now game is an added field on any ev
 | `organizer_discord_id` | ✓ | ✓ | ✓ | the creator's Discord id, 17–20 digits; never changes | bot |
 | `organizer_name` | ✓ | ✓ | ✓ | the creator's display name, 1–80; refreshed when the owner saves | bot |
 | `frequency` | required | never | never | free text up to 60 | typed (form) |
-| `start_at` | never (Appendix B proposes it) | needed to be listed | needed to be listed | UTC `2027-02-14T15:00:00Z` | Online event: start.gg if its link is a start.gg one and the lookup works, else typed (2.5). Major, Regional: start.gg only |
+| `start_at` | never (see `current_start_at`) | needed to be listed | needed to be listed | UTC `2027-02-14T15:00:00Z` | Online event: start.gg if its link is a start.gg one and the lookup works, else typed (2.5). Major, Regional: start.gg only |
 | `end_at` | never | with `start_at` | with `start_at` | the same form, on or after `start_at`; `start_at` when no end is known | the same |
 | `timezone` | never | required | never | the IANA zone chosen in the form (2.5): which zone the organizer typed the dates in | typed (form) |
+| `current_start_at`, `current_end_at` | with a start.gg link | never | never | UTC; the start and end of the tournament its `event_url` leads to now; together or neither; `current_end_at` = `current_start_at` when start.gg gives no end; may be in the past; removed when the link changes or a lookup finds the tournament has no dates; kept on a failed lookup | start.gg (3.8) |
+| `synced_at` | with a start.gg link | with a start.gg link | with a start.gg link | UTC time of the last successful start.gg lookup, at save or scheduled; removed when the link changes | start.gg (3.8) |
 | `description` | ✓ | ✓ | ✓ | optional, up to 500, newlines kept | typed (form) |
 | `event_url` | optional | optional | required; a start.gg tournament or short link to get dates | link rule; a start.gg link is cleaned (3.5) | typed (form) |
 | `community_url` | optional | never | optional | link rule | typed (form) |
-| `icon_url`, `banner_url` | ✓ | ✓ | ✓ | the tournament's first `profile` / `banner` image; image rule | start.gg |
-| `created_at`, `updated_at` | ✓ | ✓ | ✓ | UTC | bot |
+| `icon_url`, `banner_url` | ✓ | ✓ | ✓ | the tournament's first `profile` / `banner` image; image rule | start.gg (3.8) |
+| `created_at`, `updated_at` | ✓ | ✓ | ✓ | UTC; `updated_at` is the last save by an organizer, never a lookup | bot |
 
 **Organizer.** Noah, 2026-12-02: "the organizer stored in the table record for data control can just
 always be the organizer who created the event." **Default (amendable):** the id never changes; the
@@ -135,6 +137,11 @@ and adding it again, which gives a new `event_id`.
 **Stored zone.** **Default (amendable), Noah to confirm** (it adds one attribute to the schema
 already handed to readers): an Online event stores `timezone`, so its edit form shows the dates as
 they were typed (2.5). Readers may ignore it; times are UTC either way.
+
+**A series' current edition.** Noah, 2026-12-02: "yes the scan of a startgg url should get the date of
+the current event at that url"; on the names: "we shouldnt label it next, but i think current is
+better since it corresponds to what's at the url at present". A series never has `start_at` /
+`end_at`; its `current_*` dates say what its link leads to now.
 
 **An Online event may have no start.gg link and no start.gg dates.** Noah, 2026-12-01: "standalone
 online events won't always have a startgg link and thus manual date input would be relevant."
@@ -167,7 +174,11 @@ table above.
 - The organizer is the person who added the record, on every kind and type.
 - `timezone` (Online events only) says which zone the organizer typed the dates in; the times are
   still UTC, and readers may ignore it.
-- A series has `frequency` and no dates. A standalone record without `start_at` has no dates yet. An
+- A series has `frequency` and never `start_at` / `end_at`. A series with a start.gg link may have
+  `current_start_at` / `current_end_at`: the dates of the edition its link leads to now, possibly
+  past. `synced_at` (any record with a start.gg link) is when start.gg was last read; it changes
+  daily, so a reader that rescans on any stream record rescans daily. A standalone record without
+  `start_at` has no dates yet. An
   Online event never has `community_url`, and may have no start.gg link and no start.gg dates. A
   Major's or Regional's dates come only from start.gg.
 - All text is plain text: render it as text, never HTML. Ignore attributes not in the table,
@@ -206,7 +217,7 @@ the `tzdata` package (`requirements.txt`), not on the Lambda image's zone files.
 
 ### 2.6 Example records
 
-An Online series (organizer, frequency and image values illustrative):
+An Online series (organizer, frequency, image and current values illustrative):
 
 ```json
 {
@@ -220,6 +231,8 @@ An Online series (organizer, frequency and image values illustrative):
   "community_url": "https://discord.gg/example",
   "icon_url": "https://images.start.gg/images/tournament/1/image-a.png",
   "banner_url": "https://images.start.gg/images/tournament/1/image-b.png",
+  "current_start_at": "2026-12-02T01:30:00Z", "current_end_at": "2026-12-03T04:30:00Z",
+  "synced_at": "2026-12-02T09:00:04Z",
   "created_at": "2026-12-01T03:12:44Z", "updated_at": "2026-12-01T03:12:44Z"
 }
 ```
@@ -254,7 +267,9 @@ four `kind`/`type` pairs, `games` (`["aacc"]`, `["lumina"]` or `["aacc", "lumina
 legacy one. In addition: a series has `frequency` and no dates; a standalone event has no
 `frequency`, and `start_at` and `end_at` together or neither, `end_at` on or after `start_at`; an
 Online event has `timezone` (one of 2.5's zones) and no `community_url`; no other record has
-`timezone`; every link passes the link rule and every image the image rule. The tests check every
+`timezone`; only a series has `current_start_at` / `current_end_at`, together or neither, the end on
+or after the start; `synced_at` is a UTC time; neither the `current_*` dates nor `synced_at` without
+a start.gg link; every link passes the link rule and every image the image rule. The tests check every
 record the bot writes after every test, and every record the worker writes, against this
 (`tests/record_invariant.py`).
 
@@ -267,7 +282,7 @@ be stranded:
 | `/series-edit`, `/event-edit` pick lists | left out |
 | `/series-edit`, `/event-edit` with its ref typed in, **Edit details**, an edit form submitted for it | "That event was saved before series, games and organizers, so I can't edit it…"; nothing changes |
 | `/event-remove` pick list and the Remove button | listed and removable |
-| A start.gg lookup job for it | writes nothing (the worker's guard needs a matching `kind`) |
+| A start.gg lookup for it, at save or scheduled | writes nothing: the scheduled job skips it, and the guard needs a matching `kind` |
 
 The bot never writes such a record. Appendix A.1 migrates the three live ones.
 
@@ -287,6 +302,8 @@ item images, and a view type can't be changed without replacing the stream (a ne
 `KEYS_ONLY` once. Each stream record names the changed item's `PK` and `SK` only.
 
 - Teatime owns no consumer: no Lambda, mapping or IAM for one. Whoever consumes it creates those.
+- The scheduled refresh writes `synced_at` on every linked record it checks (3.8), so each gives one
+  stream record a day.
 - Adding a stream updates the table in place: the AWS provider's `stream_enabled` and
   `stream_view_type` carry no `ForceNew` and are applied through `UpdateTable`
   ([provider source, v6.36.0, `internal/service/dynamodb/table.go`](https://github.com/hashicorp/terraform-provider-aws/blob/v6.36.0/internal/service/dynamodb/table.go)).
@@ -426,18 +443,13 @@ start.gg pages are kept as typed and get no lookup.
 
 **The lookup.** Noah, 2026-12-01: "anything with link should get that data ... there should be one
 handling process for startgg link". Every save of a record with a start.gg tournament or short link
-replies "Saving… checking start.gg." and hands the lookup to the deferred worker. One GraphQL query
-reads `startAt`, `endAt` and `images { url type }`
-([start.gg Tournament](https://developer.start.gg/reference/tournament.doc.html)); a short link is
-first resolved through start.gg's website redirect. Then one update, only if the record still exists
-with the same link, `kind` and `type`: a standalone event gets `start_at`/`end_at` (replacing typed
-ones) and every record its images (removing any the tournament lacks); a short link on a standalone
-event is replaced by the tournament's own link (Appendix B proposes stopping this). A failed lookup
-writes nothing. The token lives in Secrets Manager (`teatime-startgg-api-token-prod`).
+replies "Saving… checking start.gg." and hands the refresh (3.8) to the deferred worker, which edits
+the reply into the result. The token lives in Secrets Manager (`teatime-startgg-api-token-prod`).
 
 **Replies after a save.** `Saved: <name> (<region>, <type label>, <games>)`, then
-`Organized by <organizer name>`, then frequency or dates as Discord timestamps (`<t:UNIX:f>`), then
-notes, with an **Edit details** button.
+`Organized by <organizer name>`, then frequency or dates as Discord timestamps (`<t:UNIX:f>`); for a
+series whose tournament has dates, a line `Current edition on start.gg: <dates>`; then notes, with an
+**Edit details** button.
 
 ### 3.6 Removing
 
@@ -476,7 +488,83 @@ sight; the behaviour is the default.
 | start.gg unreachable, no such tournament, link leads to none, no dates yet, token not set | nothing written by the lookup; reply shows dates kept and the reason |
 | The record changed or was removed during the lookup | "That event was removed, or its link or type changed…"; nothing written |
 | Remove pressed on a record already gone | "I couldn't find that event…" |
+| A series saved with a start.gg link whose tournament has dates | the reply adds "Current edition on start.gg: <dates>" |
+| A tournament with no dates | a standalone event: a failed lookup, its dates kept; a series: its `current_*` dates removed, images and `synced_at` written |
+| A short link neither the API nor the website redirect resolves | nothing written; at save the reply says the link doesn't lead to a tournament; scheduled, counted `failed` |
+| Scheduled refresh: a record changed or removed mid-run | nothing written to it; counted `changed`, logged by id |
+| Scheduled refresh: start.gg down for the whole run, or the token missing | every due record counted `failed` and logged by id with the reason; nothing written |
+| Scheduled refresh: an unexpected error on one record | counted `failed`, logged by id and error type; the run goes on |
 | A command Teatime no longer has, such as `/event-list` while it stays registered at Discord (section 6) | "That command is no longer part of Teatime, so I did nothing. See `/help` for the commands it has." |
+
+### 3.8 The start.gg refresh
+
+Noah, 2026-12-02: "yes the scan of a startgg url should get the date of the current event at that
+url, and we need an eventbridge scheduled job that updates that and timestamps when that update was
+made. this will always be helpful for knowing a bit more about the current state of what's at the
+short url".
+
+**One function, two callers.** `refresh_event` (`jobs/deferred_worker/startgg_lookup.py`) finds the
+tournament a record's `event_url` leads to, reads its `slug`, `startAt`, `endAt` and
+`images { url type }` in one query
+([start.gg Tournament](https://developer.start.gg/reference/tournament.doc.html)), and makes one
+write, only if the record still exists with the same `event_url`, `kind` and `type`:
+
+- every record: each image the tournament has (removing each it lacks), and `synced_at`;
+- a standalone event: `start_at` / `end_at` (a tournament with no dates is a failed lookup); a short
+  link on it becomes the tournament's own link, as before;
+- a series: `current_start_at` / `current_end_at`, removed when the tournament has no dates; its
+  link never changes.
+
+A failed lookup writes nothing. **Default (amendable):** neither caller touches `updated_at`, which
+is the last save by an organizer; `synced_at` is the last read of start.gg. (Before this, the
+save-time lookup also set `updated_at`.) The save-time job (3.5) turns the result into the reply;
+the scheduled job sends none.
+
+**Resolving a short link.** First `tournament(slug: <short name>)`, which start.gg's API answers for
+a tournament whose short slug it is (the caller's read on 2026-12-02: `midweekmelty` → Midweek
+Melting 50). When the API answers no tournament (`house-party`), the website's redirect from
+`https://www.start.gg/<name>` to `/tournament/<slug>` is read without following it. The log says
+which answered. An API failure (down, token missing) is a failed lookup and doesn't fall through to
+the website. Not verified: whether start.gg's Cloudflare lets the Lambda's website request through;
+no short-link lookup has run in prod (the worker's CloudWatch logs, read by the caller on
+2026-12-02). A link the API answers doesn't depend on it.
+
+**The scheduled job.** An EventBridge rule runs a second Lambda, `teatime-startgg-refresh-prod`, from
+the deferred worker's zip and layer (no pipeline change), handler `startgg_refresh.handler`.
+
+- **When — Default (amendable):** daily at 09:00 UTC, `cron(0 9 * * ? *)` (AWS's
+  [scheduled-rule cron format](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-scheduled-rule-pattern.html):
+  six fields, UTC, `?` in day-of-week when day-of-month is `*`; its examples include
+  `cron(0 12 * * ? *)` for noon daily). A rule, not EventBridge Scheduler, which AWS now recommends:
+  the policy the deploy role will get grants rule actions only.
+- **What — Default (amendable):** it scans the `EVENT#` items and refreshes each that satisfies the
+  invariant (2.7) and has a start.gg tournament or short link: every such series, and every such
+  standalone event that hasn't ended (no dates, or `end_at` still ahead). Everything else is
+  skipped.
+- **Pace:** one record every 1.6 seconds. start.gg allows an average of 80 requests a minute
+  ([Rate Limits](https://developer.start.gg/docs/rate-limits/)); a refresh makes at most two (the
+  short name, then the redirect's slug), so at most 75 a minute.
+- **One record never stops the run.** It logs one summary line — `refreshed` (something changed),
+  `unchanged`, `failed`, `changed` (removed or edited mid-run), `skipped` — and a line per failed or
+  changed record, by `event_id` only: no names, tokens or payloads.
+- **`synced_at` on every success — Default (amendable):** written even when nothing else changed, so
+  it says when the data was last confirmed. So every linked record gives one stream record a day
+  (2.8), and a reader that rescans on any stream record rescans at least daily.
+- **Role:** its own, `LambdaExecutionRole-teatime-startgg-refresh-prod`: `dynamodb:Scan` and
+  `dynamodb:UpdateItem` on the table, `secretsmanager:GetSecretValue` on the start.gg token, and the
+  basic execution policy for its logs. Not the worker's role, which also consumes the queue and puts
+  and deletes items, none of which this job needs; and with its own role the whole schedule sits in
+  one Terraform file that a release can leave out.
+- **Terraform:** `terraform/infra/startgg_refresh.tf`, in its own commit: the role and its policy,
+  the Lambda (timeout 900 s), the rule, its target and an `aws_lambda_permission` for
+  `events.amazonaws.com` scoped to the rule — the rule/target/permission pattern of Noah's
+  `tf-module-eventbridge-scheduled-lambda`, without the module (it creates its own Lambda from a
+  zip). Output: `startgg_refresh_function_name`.
+- **Run it once by hand** after the deploy, with Noah's AWS login; it prints the summary counts:
+
+  ```bash
+  aws lambda invoke --region us-east-2 --function-name teatime-startgg-refresh-prod refresh-result.json && cat refresh-result.json
+  ```
 
 ## 4. The read API — designed, held
 
@@ -512,7 +600,7 @@ for uptime checks.
   `src/commands/event/event_helper.py`; the model: `src/database/models/event.py`; the worker:
   `jobs/deferred_worker/` (MIRROR copies of what it shares with `src/`).
 - **Terraform:** one root, `terraform/infra`, state key unchanged. The stream lives on the table in
-  `dynamodb.tf`.
+  `dynamodb.tf`; the scheduled refresh in `startgg_refresh.tf`.
 - **Pipeline:** a version tag runs tests, deploys prod and registers every command. Release 1 changes
   no workflow.
 - **Secrets:** none in code, config, comments or tests. The bot token is used only by registration.
@@ -532,7 +620,26 @@ and **leaves `/event-list` registered**. Until Noah deletes it by hand (`DELETE
 /applications/{id}/commands/{command id}`), `/event-list` shows in Discord and answers that it is
 no longer part of Teatime.
 
-### Release 1 — kinds, games, the split commands, the stream (built, not released)
+**Before tagging: the deploy role.** The caller checked live AWS on 2026-12-02: the deploy role
+`tf-apigw-ddb-lambda-sqs` has CloudWatchFullAccess, APIGatewayFullAccess, SecretsManagerFullAccess,
+SQSFullAccess, DynamoDBFullAccess, TerraformBackendAccess and LambdaFullAccess, and no EventBridge
+policy. The schedule's Terraform creates an EventBridge rule and target, which need
+`events:PutRule`, `events:DescribeRule`, `events:PutTargets`, `events:ListTargetsByRule` and
+`events:ListTagsForResource` (and `events:DeleteRule` / `events:RemoveTargets` to change or remove
+them), all in `EventBridgeFullAccess` (`aws-tf-iam-roles/terraform/policy-eventbridge.tf`; which
+actions the AWS provider calls is model knowledge). Nothing else is missing: the role, its inline
+policy and `iam:PassRole` are covered by LambdaFullAccess's `LambdaExecutionRole-*` statements, and
+the Lambda permission (`lambda:AddPermission`) by its `lambda:*` (`policy-lambda.tf`). So either:
+
+1. attach `EventBridgeFullAccess` to `tf-apigw-ddb-lambda-sqs` in `aws-tf-iam-roles` (one
+   `aws_iam_role_policy_attachment` in `role-lambda-apigw-ddb-sqs.tf`, like those in
+   `role-eventbridge-lambda.tf`), apply it, then release; or
+2. release without the schedule's commit: the refresh code and the save-time refresh ship, and
+   nothing runs on a schedule.
+
+A release with the schedule and without the policy fails at `terraform apply`.
+
+### Release 1 — kinds, games, the split commands, the stream, the start.gg refresh (built, not released)
 
 - **Code:** `kind`, `games`; the commands (3.2), forms (3.3), form ids (3.4), dates (2.5), saving
   (3.5), every reply in 3.7; the organizer as creator; an Online event's stored zone; the record
@@ -540,7 +647,8 @@ no longer part of Teatime.
   on `kind` and `type`; owner and organizer ids checked to 17–20 digits; `/event-list` and the
   events-page line removed; new `/help`.
 - **Dependency:** `tzdata`.
-- **Terraform:** the stream and its output, and `prevent_destroy` (2.8). **Needs Noah's sign-off.**
+- **Terraform:** the stream and its output, and `prevent_destroy` (2.8); the scheduled refresh (3.8),
+  in its own commit, after the deploy role has the policy above. **Needs Noah's sign-off.**
 - **Tests:** every row of 3.7; each form, its fields and the Time zone select; date formats accepted
   and refused, region zones, a daylight-saving date, a re-save keeping the dates; `games` order for
   each choice; every longest id; names with `|`, accents, Japanese and emoji, and one too long;
@@ -551,19 +659,18 @@ no longer part of Teatime.
   settings, `prevent_destroy` and the output in `tests/test_infra.py`.
 - **Command registration:** yes (above). **Command deletion:** `/event-list`, by hand.
 - **Data:** the migration (Appendix A.1), right after the deploy.
+- **After the deploy:** run the refresh once by hand (3.8) and read its summary line in CloudWatch.
 - **First live use:** the checks in 3.4.
 
 ### Release 2 — the read API: held (section 4)
 
-### Release 3 — only if Appendix B is approved
-
 ## 7. Open for Noah
 
-1. **The start.gg sync (Appendix B):** approve or not.
-2. **Reply and `/help` wording:** approve on sight before release 1 goes out.
-3. **`prevent_destroy` on the table (2.8):** keep (recommended: it turns an accidental replacement
+1. **Reply and `/help` wording:** approve on sight before release 1 goes out.
+2. **`prevent_destroy` on the table (2.8):** keep (recommended: it turns an accidental replacement
    into a failed plan) or remove.
-4. **Deleting `/event-list` at Discord** after release 1 (section 6).
+3. **Deleting `/event-list` at Discord** after release 1 (section 6).
+4. **The deploy role's EventBridge policy (section 6):** attach it, or release without the schedule.
 5. **An Online event's stored `timezone` (2.4, 2.5):** confirm. It adds one attribute to the schema
    already handed to readers. Without it, the edit form can only guess the zone the dates were typed
    in, and an organizer who corrects the dropdown would shift the times.
@@ -662,6 +769,8 @@ with its `kind`, `type`, `games` and `start_at` (`aws dynamodb scan`). Then:
   untouched; if permanent, remove them or recreate them as series.
 - **If permanent:** run the reverse for every item that has `kind`.
 
+An edit on 1.1.8 also drops a series' `current_*` dates and `synced_at`; the first refresh after
+rolling forward writes them again. Rolling back removes the scheduled refresh with its Terraform.
 The stream and `prevent_destroy` are untouched by a code rollback.
 
 ### A.3 Sites that read the table today
@@ -685,35 +794,9 @@ fields and require `frequency` for `online` and `event_url` for majors and regio
 
 ---
 
-## Appendix B. The start.gg sync — PROPOSED, NOT APPROVED
+## Appendix B. Not approved from the earlier sync proposal
 
-Noah's direction from an earlier session (relayed, not quoted): the short link is the source of
-truth for the next upcoming event; every event's data centres on it, including a series' latest
-edition's dates ("internal data at least"); a weekly job sweeps the start.gg links; consumers use the
-data as they need; Teatime is the funnel. **Nothing here is approved or built.**
-
-- **Fields:** `event_url` stays the link as the organizer gave it (the lookup never rewrites it);
-  `tournament_url` (`https://www.start.gg/tournament/<slug>`, where the link leads now; cleared when
-  `event_url` changes); `start_at`/`end_at` for series too; `synced_at` (last successful lookup).
-  House Party's short link is restored by hand (conditional `update-item` setting `event_url` to
-  `https://www.start.gg/house-party` and `tournament_url` to its tournament link, on the current
-  `event_url` and `type`). **Default (amendable):** series dates stored, not published, until Noah
-  says. A short link to a finished edition keeps its past dates; consumers decide.
-- **One function, two callers:** `refresh_event(table, key, expected)` resolves the link, reads
-  dates and images in one call, and writes `tournament_url`, dates, images and `synced_at` only if
-  the item still has the same `event_url`, `kind` and `type`; nothing on failure. The save-time job
-  turns its result into the reply; a weekly `startgg_sweep.handler` in the worker package calls it
-  for every `EVENT#` item with a start.gg link, 1 second apart (start.gg allows an average of 80
-  requests a minute, [Rate Limits](https://developer.start.gg/docs/rate-limits/)), logging a
-  summary. **Default (amendable):** Monday 09:00 UTC, EventBridge `cron(0 9 ? * MON *)` (syntax is
-  model knowledge,
-  [scheduled rules](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-scheduled-rule-pattern.html)).
-- **Infrastructure:** a second Lambda from the worker's zip (no pipeline change); `dynamodb:Scan` for
-  the worker's role; an EventBridge rule, target and Lambda permission. **Blocking:** Teatime deploys
-  as `tf-apigw-ddb-lambda-sqs`, which has no EventBridge permissions; `EventBridgeFullAccess` is
-  attached only to `tf-eventbridge-lambda-ddb-sqs` and `tf-eventbridge-lambda`
-  (`aws-tf-iam-roles/terraform/role-eventbridge-lambda.tf:9`; read from the repo, not AWS). Noah
-  attaches it first.
-- **Not verified:** whether start.gg's Cloudflare lets the Lambda's short-link GET through (no short
-  link saved from Discord since 1.1.6). Before release 3, Noah saves Midweek Melting once through
-  `/series-edit` and checks the reply.
+Noah approved the series' current dates, the scheduled refresh and `synced_at` on 2026-12-02 (3.8).
+The rest of the earlier proposal is **not approved and not built**: a `tournament_url` field; no
+longer rewriting a standalone event's short link to its tournament's link; and restoring House
+Party's short link by hand.

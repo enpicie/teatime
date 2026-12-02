@@ -323,6 +323,35 @@ class TestSeries(EventTestCase):
         self.assertEqual((saved["PK"], saved["organizer_discord_id"], saved["organizer_name"]),
                          (f"ORG#d{OTHER}", OTHER, "Other NA"))
 
+    def _series_synced(self):
+        """A series as the refresh leaves it: images, the current edition's dates, synced_at."""
+        self.add_series({**SERIES_DETAILS, "event_url": "https://www.start.gg/midweekmelty"})
+        self.queued()
+        self.table.update_item(Key=self.key(self.ref()),
+                               UpdateExpression="SET icon_url = :i, current_start_at = :s, current_end_at = :e, synced_at = :t",
+                               ExpressionAttributeValues={":i": ICON, ":s": START_AT, ":e": END_AT,
+                                                          ":t": "2026-12-02T09:00:00Z"})
+
+    def test_saving_on_the_same_link_keeps_what_start_gg_said(self):
+        self._series_synced()
+        modal = self.run_command("series-edit", {"series": self.ref()})
+        self.submit(modal["data"]["custom_id"], fill(modal, prefilled(modal)))
+        [saved] = self.events()
+        self.assertEqual((saved["current_start_at"], saved["current_end_at"], saved["synced_at"], saved["icon_url"]),
+                         (START_AT, END_AT, "2026-12-02T09:00:00Z", ICON))
+
+    def test_changing_the_link_removes_what_start_gg_said(self):
+        for link in ("https://www.start.gg/tournament/melty-weekly-12", "https://challonge.com/melty"):
+            with self.subTest(link=link):
+                for earlier in self.events():
+                    self.table.delete_item(Key={"PK": earlier["PK"], "SK": earlier["SK"]})
+                self._series_synced()
+                modal = self.run_command("series-edit", {"series": self.ref()})
+                self.submit(modal["data"]["custom_id"], fill(modal, {**prefilled(modal), "event_url": link}))
+                [saved] = self.events()
+                for absent in ("current_start_at", "current_end_at", "synced_at", "icon_url"):
+                    self.assertNotIn(absent, saved)
+
     def test_the_edit_details_button_opens_the_series_form(self):
         self.add_series()
         response = self.press(f"event-details|{self.ref()}")

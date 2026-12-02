@@ -23,10 +23,11 @@ logger = logging.getLogger()
 
 STARTGG_API_URL = "https://api.start.gg/gql/alpha"
 
-# A short link (www.start.gg/house-party) names no tournament the API knows:
-# tournament(slug:) answers null for it, and the API has no lookup by short
-# name. start.gg's website redirects it to /tournament/<slug>/details, so the
-# worker reads that redirect without following it.
+# A short link (www.start.gg/<name>) is looked up in two ways, in order
+# (docs/events-design.md, section 3.8): tournament(slug:) with the short name,
+# which answers for a tournament whose shortSlug it is (midweekmelty), then,
+# when the API knows no such tournament (house-party), start.gg's website
+# redirect to /tournament/<slug>/details, read without following it.
 STARTGG_SITE_URL = "https://www.start.gg/{short_name}"
 STARTGG_SITE_HOSTS = ("start.gg", "www.start.gg")
 REDIRECT_STATUSES = (301, 302, 303, 307, 308)
@@ -42,6 +43,7 @@ _STARTGG_SHORT_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,99}$")
 TOURNAMENT_QUERY = """
     query TournamentDatesAndImages($slug: String) {
         tournament(slug: $slug) {
+            slug
             startAt
             endAt
             images {
@@ -164,10 +166,23 @@ def _resolve_short_name(short_name: object) -> str:
 
 
 def find_tournament(slug: Optional[str], short_name: Optional[str]) -> Tournament:
-    """The tournament a start.gg link leads to: by its slug, or, for a short
-    link, by the slug start.gg's redirect gives. Raises StartggLookupError with
-    the reason."""
-    return _get_tournament(slug or _resolve_short_name(short_name))
+    """The tournament a start.gg link leads to: by its slug; or, for a short
+    link, by the short name through the API, else by the slug start.gg's
+    website redirect gives. Raises StartggLookupError with the reason."""
+    if slug:
+        return _get_tournament(slug)
+    if not isinstance(short_name, str) or not _STARTGG_SHORT_NAME_PATTERN.match(short_name):
+        raise StartggLookupError(worker_messages.STARTGG_NOT_A_TOURNAMENT)
+    try:
+        tournament = _get_tournament(short_name)
+        logger.info(f"[startgg] short link {short_name!r} answered by the API")
+        return tournament
+    except StartggLookupError as e:
+        if str(e) != worker_messages.STARTGG_NOT_FOUND:
+            raise
+    tournament = _get_tournament(_resolve_short_name(short_name))
+    logger.info(f"[startgg] short link {short_name!r} answered by the website redirect")
+    return tournament
 
 
 def _get_tournament(slug: str) -> Tournament:
@@ -195,11 +210,14 @@ def _get_tournament(slug: str) -> Tournament:
     tournament = (data.get("data") or {}).get("tournament")
     if not tournament:
         raise StartggLookupError(worker_messages.STARTGG_NOT_FOUND)
+    # start.gg gives the slug as "tournament/<slug>"; the one asked for (a
+    # short name, say) is kept when it gives none we can read.
+    found_slug = str(tournament.get("slug") or "").removeprefix("tournament/")
     start_at = _to_utc(tournament.get("startAt"))
     end_at = _to_utc(tournament.get("endAt"))
     images = _image_urls(tournament.get("images"))
     return Tournament(
-        slug=slug,
+        slug=found_slug if _STARTGG_SLUG_PATTERN.match(found_slug) else slug,
         start_at=start_at,
         # Same format throughout, so the strings compare as the times do.
         end_at=max(start_at, end_at or start_at) if start_at else None,

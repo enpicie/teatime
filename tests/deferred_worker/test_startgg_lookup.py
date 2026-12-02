@@ -102,9 +102,17 @@ class _WorkerCase(unittest.TestCase):
                                ExpressionAttributeNames={f"#{k}": k for k in values},
                                ExpressionAttributeValues={f":{k}": v for k, v in values.items()})
 
-    def answer(self, images):
+    def answer(self, images, slug=None):
         self.mock_post.return_value = _startgg_answer(
-            {"startAt": _ts(2027, 2, 14, 15), "endAt": _ts(2027, 2, 17, 5), "images": images})
+            {"slug": slug, "startAt": _ts(2027, 2, 14, 15), "endAt": _ts(2027, 2, 17, 5), "images": images})
+
+    def answer_after_unknown_short_name(self, images):
+        """The API knows no tournament by the short name; the slug the redirect gives answers."""
+        self.mock_post.return_value = None
+        self.mock_post.side_effect = [
+            _startgg_answer(None),
+            _startgg_answer({"startAt": _ts(2027, 2, 14, 15), "endAt": _ts(2027, 2, 17, 5), "images": images}),
+        ]
 
 
 class TestStartggDates(_WorkerCase):
@@ -293,8 +301,9 @@ class TestStartggDates(_WorkerCase):
 
 
 class TestShortLinks(_WorkerCase):
-    """A short link (www.start.gg/house-party) is resolved through start.gg's
-    redirect, mocked at requests.get, before the lookup."""
+    """A short link is asked of the API by its short name first; when the API
+    knows no such tournament (house-party), start.gg's redirect, mocked at
+    requests.get, gives the slug."""
     SHORT_URL = "https://www.start.gg/house-party"
     SHORT_DETAILS = {**DETAILS, "event_url": SHORT_URL, "slug": None, "short_name": "house-party"}
 
@@ -306,10 +315,30 @@ class TestShortLinks(_WorkerCase):
         self.mock_get.side_effect = None
         self.mock_get.return_value = Mock(status_code=status, headers={"Location": location} if location else {})
 
+    def test_a_short_name_the_api_knows_needs_no_redirect(self):
+        # As the API answered for midweekmelty on 2026-12-02: the tournament, with its own slug.
+        self.answer(IMAGES, slug="tournament/house-party-eight-crazy-fights")
+        with self.assertLogs(level="INFO") as logs:
+            self.run_job(self.SHORT_DETAILS)
+        self.mock_get.assert_not_called()
+        self.assertEqual(self.mock_post.call_args.kwargs["json"]["variables"], {"slug": "house-party"})
+        self.assertEqual(self.saved()["event_url"], "https://www.start.gg/tournament/house-party-eight-crazy-fights")
+        self.assertTrue(any("answered by the API" in line for line in logs.output))
+        self.assert_written_clean()
+
+    def test_the_api_down_is_a_failed_lookup_without_trying_the_redirect(self):
+        self.mock_post.side_effect = requests.ConnectionError("down")
+        result = self.run_job(self.SHORT_DETAILS)
+        self.assertIn(worker_messages.STARTGG_UNAVAILABLE, result["content"])
+        self.mock_get.assert_not_called()
+        self.assertEqual(self.saved()["event_url"], self.SHORT_URL)
+
     def test_a_short_link_becomes_the_tournament_link_with_its_dates_and_images(self):
         self.redirect("/tournament/house-party-eight-crazy-fights/details")
-        self.answer(IMAGES)
-        result = self.run_job(self.SHORT_DETAILS)
+        self.answer_after_unknown_short_name(IMAGES)
+        with self.assertLogs(level="INFO") as logs:
+            result = self.run_job(self.SHORT_DETAILS)
+        self.assertTrue(any("answered by the website redirect" in line for line in logs.output))
 
         saved = self.saved()
         self.assertEqual(saved["event_url"], "https://www.start.gg/tournament/house-party-eight-crazy-fights")
@@ -331,7 +360,7 @@ class TestShortLinks(_WorkerCase):
                 with self.subTest(status=status, location=location):
                     self.set_saved(event_url=self.SHORT_URL)
                     self.redirect(location, status)
-                    self.answer(IMAGES)
+                    self.answer_after_unknown_short_name(IMAGES)
                     self.run_job(self.SHORT_DETAILS)
                     self.assertEqual(self.saved()["event_url"],
                                      "https://www.start.gg/tournament/house-party-eight-crazy-fights")
@@ -354,14 +383,19 @@ class TestShortLinks(_WorkerCase):
             with self.subTest(case=case):
                 self.redirect(location, status)
                 self.mock_post.reset_mock()
+                self.mock_post.side_effect = None
+                self.mock_post.return_value = _startgg_answer(None)
                 result = self.run_job(self.SHORT_DETAILS)
                 self.assertIn(worker_messages.NO_DATES.format(reason=expected), result["content"])
                 saved = self.saved()
                 self.assertEqual(saved["event_url"], self.SHORT_URL)
                 self.assertNotIn("start_at", saved)
-                self.mock_post.assert_not_called()
+                # Only the API's look-up by short name, which found nothing.
+                self.assertEqual([c.kwargs["json"]["variables"] for c in self.mock_post.call_args_list],
+                                 [{"slug": "house-party"}])
 
     def test_start_gg_unreachable_for_the_redirect_says_so(self):
+        self.mock_post.return_value = _startgg_answer(None)
         self.mock_get.side_effect = requests.ConnectionError("down")
         result = self.run_job(self.SHORT_DETAILS)
         self.assertIn(worker_messages.STARTGG_UNAVAILABLE, result["content"])
@@ -377,7 +411,7 @@ class TestShortLinks(_WorkerCase):
 
     def test_a_short_link_changed_meanwhile_is_left_alone(self):
         self.redirect("/tournament/house-party-eight-crazy-fights/details")
-        self.answer(IMAGES)
+        self.answer_after_unknown_short_name(IMAGES)
         self.set_saved(event_url="https://www.start.gg/tournament/evo-2027")
         self.assertEqual(self.run_job(self.SHORT_DETAILS), {"content": worker_messages.EVENT_CHANGED})
         saved = self.saved()
@@ -385,13 +419,16 @@ class TestShortLinks(_WorkerCase):
         self.assertNotIn("start_at", saved)
 
 
-class TestOnlineEvents(_WorkerCase):
-    """A series takes the same lookup and keeps only the images: no dates,
-    and its link stays as saved."""
+class TestSeries(_WorkerCase):
+    """A series takes the same lookup: the images, and the dates of the edition
+    its link leads to now as current_start_at / current_end_at. Its link stays
+    as saved, and it never has start_at / end_at."""
     SHORT_URL = "https://www.start.gg/midweekmelty"
     HEAD = "Saved: Midweek Melting (North America, Online series, AACC)\nOrganized by enpicie · Biweekly"
     ONLINE_DETAILS = {**DETAILS, "kind": "series", "event_type": "online", "event_url": SHORT_URL, "slug": None,
                       "short_name": "midweekmelty", "head": HEAD}
+    OLD_CURRENT = {"current_start_at": "2026-11-26T01:00:00Z", "current_end_at": "2026-11-26T05:00:00Z",
+                   "synced_at": "2026-11-26T09:00:00Z"}
 
     def setUp(self):
         super().setUp()
@@ -399,31 +436,57 @@ class TestOnlineEvents(_WorkerCase):
         self.mock_get.return_value = Mock(status_code=307,
                                           headers={"Location": "/tournament/midweek-melting-50/details"})
 
-    def test_a_short_link_gets_the_images_and_keeps_its_link_and_no_dates(self):
-        self.answer(IMAGES)
+    def test_a_short_link_gets_the_images_and_the_current_editions_dates(self):
+        self.answer(IMAGES, slug="tournament/midweek-melting-50")
         result = self.run_job(self.ONLINE_DETAILS)
 
         saved = self.saved()
         self.assertEqual((saved["icon_url"], saved["banner_url"]), (ICON, BANNER))
-        self.assertEqual(saved["event_url"], self.SHORT_URL)
+        self.assertEqual((saved["current_start_at"], saved["current_end_at"]),
+                         ("2027-02-14T15:00:00Z", "2027-02-17T05:00:00Z"))
+        self.assertRegex(saved["synced_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+        self.assertEqual((saved["event_url"], saved["updated_at"]), (self.SHORT_URL, "2026-12-01T00:00:00Z"))
         for absent in ("start_at", "end_at"):
             self.assertNotIn(absent, saved)
-        self.assertEqual(result, {"content": f"{self.HEAD}\n{DETAILS['tail']}", "components": DETAILS["components"]})
+        current = worker_messages.CURRENT_EDITION.format(dates=f"<t:{_ts(2027, 2, 14, 15)}:f> to <t:{_ts(2027, 2, 17, 5)}:f>")
+        self.assertEqual(result, {"content": f"{self.HEAD}\n{current}\n{DETAILS['tail']}",
+                                  "components": DETAILS["components"]})
         self.assert_written_clean()
-        self.assertEqual(self.mock_post.call_args.kwargs["json"]["variables"], {"slug": "midweek-melting-50"})
+        self.assertEqual(self.mock_post.call_args.kwargs["json"]["variables"], {"slug": "midweekmelty"})
+        self.mock_get.assert_not_called()
 
-    def test_a_tournament_with_no_dates_still_gives_its_images(self):
+    def test_a_tournament_with_no_dates_removes_the_current_dates_and_keeps_the_images(self):
+        self.set_saved(**self.OLD_CURRENT)
         self.mock_post.return_value = _startgg_answer({"startAt": None, "endAt": None, "images": IMAGES})
-        self.run_job(self.ONLINE_DETAILS)
-        self.assertEqual((self.saved()["icon_url"], self.saved()["banner_url"]), (ICON, BANNER))
+        result = self.run_job(self.ONLINE_DETAILS)
+        saved = self.saved()
+        self.assertEqual((saved["icon_url"], saved["banner_url"]), (ICON, BANNER))
+        for absent in ("current_start_at", "current_end_at"):
+            self.assertNotIn(absent, saved)
+        self.assertNotEqual(saved["synced_at"], self.OLD_CURRENT["synced_at"])
+        self.assertNotIn("Current edition", result["content"])
+        self.assert_written_clean()
+
+    def test_a_failed_lookup_keeps_the_images_and_the_current_dates_and_says_why(self):
+        self.set_saved(icon_url=OLD_ICON, **self.OLD_CURRENT)
+        self.mock_post.return_value = _startgg_answer(None)
+        result = self.run_job(self.ONLINE_DETAILS)
+        saved = self.saved()
+        self.assertEqual(saved["icon_url"], OLD_ICON)
+        self.assertEqual({k: saved[k] for k in self.OLD_CURRENT}, self.OLD_CURRENT)
+        self.assertEqual(result["content"], f"{self.HEAD}\n"
+                         f"{worker_messages.NO_IMAGES.format(reason=worker_messages.STARTGG_NOT_FOUND)}\n"
+                         f"{DETAILS['tail']}")
 
     def test_a_tournament_link_gets_the_images(self):
         self.set_saved(event_url=URL)
         self.answer(IMAGES)
         self.run_job({**self.ONLINE_DETAILS, "event_url": URL, "slug": "frosty-faustings-xix-2027", "short_name": None})
         saved = self.saved()
-        self.assertEqual((saved["icon_url"], saved["event_url"]), (ICON, URL))
+        self.assertEqual((saved["icon_url"], saved["event_url"], saved["current_start_at"]),
+                         (ICON, URL, "2027-02-14T15:00:00Z"))
         self.mock_get.assert_not_called()
+        self.assert_written_clean()
 
     def test_a_failed_lookup_keeps_the_images_and_says_why(self):
         self.set_saved(icon_url=OLD_ICON)

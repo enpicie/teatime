@@ -235,7 +235,9 @@ def _save_edit(config: BotConfig, event: DiscordEvent, aws_services: AWSServices
     previous_link = saved.event_url
     notes = _apply_form(saved, event.get_modal_values())
     if saved.event_url != previous_link:
-        saved.icon_url = saved.banner_url = None
+        # What start.gg said about the old link is gone with it.
+        saved.icon_url = saved.banner_url = saved.synced_at = None
+        saved.current_start_at = saved.current_end_at = None
         # A major's or regional's dates are its old tournament's until the lookup.
         if saved.kind == event_model.STANDALONE and saved.event_type != event_model.ONLINE:
             saved.start_at = saved.end_at = None

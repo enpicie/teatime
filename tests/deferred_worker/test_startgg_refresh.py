@@ -1,0 +1,303 @@
+"""The scheduled start.gg refresh (docs/events-design.md, section 3.8): one run
+over a table of records of every kind, start.gg mocked at requests.post (the
+API) and requests.get (the website's short-link redirect), DynamoDB and
+Secrets Manager moto. No network, and no waiting: the pacing is recorded."""
+import json
+import unittest
+from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock, patch
+
+import boto3
+import requests
+from moto import mock_aws
+
+import commands.event.event_helper as event_helper
+import startgg_refresh
+import tests.record_invariant as record_invariant
+import worker_messages
+import worker_startgg_api
+
+OWNER = "100000000000000001"
+TOKEN = "startgg-test-token"
+NOW = datetime.now(timezone.utc)
+PAST_END = (NOW - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+FUTURE_START = (NOW + timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+FUTURE_END = (NOW + timedelta(days=31)).strftime("%Y-%m-%dT%H:%M:%SZ")
+START, END = 1802617200, 1802840400  # 14 Feb 2027 15:00 UTC to 17 Feb 2027 05:00 UTC
+START_AT, END_AT = "2027-02-14T15:00:00Z", "2027-02-17T05:00:00Z"
+ICON = "https://images.start.gg/images/tournament/1/icon.png"
+
+
+def _record(event_id, kind, event_type, event_url, **extra):
+    """A clean record as the bot writes one (the record invariant)."""
+    item = {"PK": f"ORG#d{OWNER}", "SK": f"EVENT#{event_id}", "event_id": event_id, "owner_id": f"d{OWNER}",
+            "kind": kind, "type": event_type, "games": ["aacc"], "region": "north-america",
+            "name": f"Name of {event_id}", "organizer_discord_id": OWNER, "organizer_name": "Melty NA",
+            "event_url": event_url, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z",
+            **extra}
+    if kind == "series":
+        item.setdefault("frequency", "Weekly")
+    if (kind, event_type) == ("standalone", "online"):
+        item.setdefault("timezone", "America/New_York")
+    return item
+
+
+def _answer(tournament) -> Mock:
+    response = Mock(ok=True, status_code=200)
+    response.raise_for_status.return_value = None
+    response.json.return_value = {"data": {"tournament": tournament}}
+    return response
+
+
+def _tournament(slug, start=START, end=END):
+    return {"slug": f"tournament/{slug}", "startAt": start, "endAt": end, "images": [{"url": ICON, "type": "profile"}]}
+
+
+class RefreshCase(unittest.TestCase):
+    def setUp(self):
+        aws_mock = mock_aws()
+        aws_mock.start()
+        self.addCleanup(aws_mock.stop)
+        self.table = boto3.resource("dynamodb", region_name="us-east-1").create_table(
+            TableName="test-table",
+            KeySchema=[{"AttributeName": "PK", "KeyType": "HASH"}, {"AttributeName": "SK", "KeyType": "RANGE"}],
+            AttributeDefinitions=[{"AttributeName": "PK", "AttributeType": "S"}, {"AttributeName": "SK", "AttributeType": "S"}],
+            BillingMode="PAY_PER_REQUEST",
+        )
+        self.secrets = boto3.client("secretsmanager", region_name="us-east-1")
+        self.secrets.create_secret(Name="test-startgg-secret", SecretString=TOKEN)
+        for name in ("_startgg_api_token", "_secretsmanager_client"):
+            patcher = patch.object(worker_startgg_api, name, None)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.mock_post = self.patch(worker_startgg_api.requests, "post")
+        self.mock_post.side_effect = self.api
+        self.mock_get = self.patch(worker_startgg_api.requests, "get")
+        self.mock_get.side_effect = self.website
+        self.waits = []
+        self.patch(startgg_refresh, "_wait").side_effect = self.waits.append
+        # What start.gg knows: slug (or short name) -> tournament; short name -> redirect slug.
+        self.tournaments = {}
+        self.redirects = {}
+        self.on_request = {}  # slug -> something to do when start.gg is asked for it
+
+    def patch(self, target, name):
+        patcher = patch.object(target, name)
+        mock = patcher.start()
+        self.addCleanup(patcher.stop)
+        return mock
+
+    def api(self, url, json=None, **kwargs):
+        slug = json["variables"]["slug"]
+        if slug in self.on_request:
+            self.on_request[slug]()
+        answer = self.tournaments.get(slug)
+        if isinstance(answer, Exception):
+            raise answer
+        return _answer(answer)
+
+    def website(self, url, **kwargs):
+        short_name = url.rsplit("/", 1)[1]
+        if short_name in self.redirects:
+            return Mock(status_code=307, headers={"Location": f"/tournament/{self.redirects[short_name]}/details"})
+        return Mock(status_code=404, headers={})
+
+    def put(self, *records):
+        for record in records:
+            self.table.put_item(Item=record)
+
+    def stored(self, event_id):
+        return self.table.get_item(Key={"PK": f"ORG#d{OWNER}", "SK": f"EVENT#{event_id}"}).get("Item")
+
+    def run_refresh(self):
+        with self.assertLogs(level="INFO") as logs:
+            counts = startgg_refresh.run(self.table)
+        self.logs = logs.output
+        return counts
+
+
+class TestARun(RefreshCase):
+    def setUp(self):
+        super().setUp()
+        self.put(
+            _record("series", "series", "online", "https://www.start.gg/midweekmelty"),
+            _record("srtour", "series", "online", "https://www.start.gg/tournament/melty-weekly-12"),
+            _record("chall1", "series", "online", "https://challonge.com/melty"),
+            _record("ended1", "standalone", "major", "https://www.start.gg/tournament/old-major",
+                    start_at=PAST_END, end_at=PAST_END),
+            _record("future", "standalone", "major", "https://www.start.gg/tournament/frosty-faustings-xix-2027",
+                    start_at=FUTURE_START, end_at=FUTURE_END),
+            _record("nodate", "standalone", "regional", "https://www.start.gg/house-party"),
+            _record("online", "standalone", "online", "https://www.start.gg/tournament/lumina-cup",
+                    start_at=FUTURE_START, end_at=FUTURE_END),
+            _record("broken", "standalone", "regional", "https://www.start.gg/tournament/x") | {"kind": None},
+            _record("fails1", "series", "online", "https://www.start.gg/tournament/flaky-weekly"),
+        )
+        self.table.update_item(Key={"PK": f"ORG#d{OWNER}", "SK": "EVENT#broken"}, UpdateExpression="REMOVE #k",
+                               ExpressionAttributeNames={"#k": "kind"})
+        self.table.put_item(Item={"PK": f"ORG#d{OWNER}", "SK": "PROFILE", "name": "old profile"})
+        self.tournaments.update({
+            "midweekmelty": _tournament("midweek-melting-50"),       # the API knows its shortSlug
+            "melty-weekly-12": _tournament("melty-weekly-12"),
+            "frosty-faustings-xix-2027": _tournament("frosty-faustings-xix-2027"),
+            "house-party-eight-crazy-fights": _tournament("house-party-eight-crazy-fights"),
+            "lumina-cup": _tournament("lumina-cup"),
+            "flaky-weekly": requests.ConnectionError("down"),
+        })
+        self.redirects["house-party"] = "house-party-eight-crazy-fights"  # the API doesn't know it
+
+    def test_it_refreshes_what_is_due_skips_the_rest_and_survives_a_failure(self):
+        counts = self.run_refresh()
+        self.assertEqual(counts, {"refreshed": 5, "unchanged": 0, "failed": 1, "changed": 0, "skipped": 3})
+        for event_id in ("series", "srtour"):
+            stored = self.stored(event_id)
+            self.assertEqual((stored["current_start_at"], stored["current_end_at"]), (START_AT, END_AT))
+            self.assertNotIn("start_at", stored)
+            self.assertEqual(stored["updated_at"], "2026-12-01T00:00:00Z")
+        self.assertEqual(self.stored("series")["event_url"], "https://www.start.gg/midweekmelty")
+        for event_id in ("future", "nodate", "online"):
+            stored = self.stored(event_id)
+            self.assertEqual((stored["start_at"], stored["end_at"]), (START_AT, END_AT))
+            self.assertNotIn("current_start_at", stored)
+        # A standalone short link becomes the tournament's link, as at save time.
+        self.assertEqual(self.stored("nodate")["event_url"],
+                         "https://www.start.gg/tournament/house-party-eight-crazy-fights")
+        for event_id in ("chall1", "ended1", "broken", "fails1"):
+            self.assertNotIn("synced_at", self.stored(event_id))
+        for item in self.table.scan()["Items"]:
+            if item["SK"].startswith("EVENT#") and item["event_id"] != "broken":
+                with self.subTest(event_id=item["event_id"]):
+                    record_invariant.assert_clean(self, item)
+
+    def test_it_is_paced_under_start_ggs_limit(self):
+        self.run_refresh()
+        # Six records due: a wait before each but the first, none for the three skipped.
+        self.assertEqual(self.waits, [1.6] * 5)
+        self.assertLessEqual(2 * 60 / 1.6, 80)
+
+    def test_it_logs_one_summary_line_and_ids_only(self):
+        self.run_refresh()
+        summary = [line for line in self.logs if "[startgg_refresh] done" in line]
+        self.assertEqual(len(summary), 1)
+        self.assertIn("refreshed=5 unchanged=0 failed=1 changed=0 skipped=3", summary[0])
+        self.assertTrue(any("failed event=fails1" in line for line in self.logs))
+        text = "\n".join(self.logs)
+        for secret_or_name in (TOKEN, "Name of", "Melty NA"):
+            self.assertNotIn(secret_or_name, text)
+
+    def test_a_second_run_counts_unchanged_records_and_still_stamps_them(self):
+        self.run_refresh()
+        first = self.stored("series")["synced_at"]
+        with patch.object(startgg_refresh.startgg_lookup, "_now", return_value="2099-01-01T09:00:00Z"):
+            counts = self.run_refresh()
+        self.assertEqual((counts["refreshed"], counts["unchanged"]), (0, 5))
+        self.assertNotEqual(self.stored("series")["synced_at"], first)
+        self.assertEqual(self.stored("series")["synced_at"], "2099-01-01T09:00:00Z")
+        self.assertEqual(self.stored("series")["updated_at"], "2026-12-01T00:00:00Z")
+
+
+class TestBadPaths(RefreshCase):
+    def setUp(self):
+        super().setUp()
+        self.put(_record("series", "series", "online", "https://www.start.gg/tournament/melty-weekly-12",
+                         current_start_at="2026-11-26T01:00:00Z", current_end_at="2026-11-26T05:00:00Z",
+                         synced_at="2026-11-26T09:00:00Z"),
+                 _record("major1", "standalone", "major", "https://www.start.gg/tournament/frosty-faustings-xix-2027",
+                         start_at=FUTURE_START, end_at=FUTURE_END))
+        self.before = {e: self.stored(e) for e in ("series", "major1")}
+
+    def test_start_gg_down_for_the_whole_run_writes_nothing(self):
+        self.mock_post.side_effect = requests.ConnectionError("down")
+        counts = self.run_refresh()
+        self.assertEqual((counts["failed"], counts["refreshed"]), (2, 0))
+        self.assertEqual({e: self.stored(e) for e in self.before}, self.before)
+
+    def test_a_missing_token_writes_nothing(self):
+        self.secrets.delete_secret(SecretId="test-startgg-secret", ForceDeleteWithoutRecovery=True)
+        counts = self.run_refresh()
+        self.assertEqual(counts["failed"], 2)
+        self.assertEqual({e: self.stored(e) for e in self.before}, self.before)
+        self.assertTrue(any(worker_messages.STARTGG_NOT_SET_UP in line for line in self.logs))
+
+    def test_a_short_link_neither_path_resolves_writes_nothing(self):
+        self.table.update_item(Key={"PK": f"ORG#d{OWNER}", "SK": "EVENT#series"},
+                               UpdateExpression="SET event_url = :u", ExpressionAttributeValues={":u": "https://www.start.gg/nowhere"})
+        before = self.stored("series")
+        self.tournaments["frosty-faustings-xix-2027"] = _tournament("frosty-faustings-xix-2027")
+        counts = self.run_refresh()
+        self.assertEqual((counts["failed"], counts["refreshed"]), (1, 1))
+        self.assertEqual(self.stored("series"), before)
+
+    def test_a_tournament_with_no_dates(self):
+        self.tournaments["melty-weekly-12"] = _tournament("melty-weekly-12", start=None, end=None)
+        self.tournaments["frosty-faustings-xix-2027"] = _tournament("frosty-faustings-xix-2027", start=None, end=None)
+        counts = self.run_refresh()
+        # The series loses its current dates; the major's lookup fails and keeps its dates.
+        self.assertEqual((counts["refreshed"], counts["failed"]), (1, 1))
+        series = self.stored("series")
+        self.assertNotIn("current_start_at", series)
+        self.assertNotEqual(series["synced_at"], "2026-11-26T09:00:00Z")
+        self.assertEqual(self.stored("major1"), self.before["major1"])
+
+    def test_a_record_changed_or_removed_mid_run_is_left_alone(self):
+        def change_link():
+            self.table.update_item(Key={"PK": f"ORG#d{OWNER}", "SK": "EVENT#series"},
+                                   UpdateExpression="SET event_url = :u",
+                                   ExpressionAttributeValues={":u": "https://www.start.gg/tournament/evo"})
+
+        def remove():
+            self.table.delete_item(Key={"PK": f"ORG#d{OWNER}", "SK": "EVENT#major1"})
+
+        self.tournaments.update({"melty-weekly-12": _tournament("melty-weekly-12"),
+                                 "frosty-faustings-xix-2027": _tournament("frosty-faustings-xix-2027")})
+        self.on_request.update({"melty-weekly-12": change_link, "frosty-faustings-xix-2027": remove})
+        counts = self.run_refresh()
+        self.assertEqual(counts["changed"], 2)
+        self.assertEqual(self.stored("series")["current_start_at"], "2026-11-26T01:00:00Z")
+        self.assertIsNone(self.stored("major1"))
+
+    def test_an_unexpected_error_on_one_record_never_stops_the_run(self):
+        real = startgg_refresh.startgg_lookup.refresh_event
+
+        def boom_once(table, owner_id, event_id, *args):
+            if event_id == "series":
+                raise RuntimeError("boom")
+            return real(table, owner_id, event_id, *args)
+
+        self.tournaments["frosty-faustings-xix-2027"] = _tournament("frosty-faustings-xix-2027")
+        with patch.object(startgg_refresh.startgg_lookup, "refresh_event", side_effect=boom_once):
+            counts = self.run_refresh()
+        self.assertEqual((counts["failed"], counts["refreshed"]), (1, 1))
+
+
+class TestHandlerAndMirrors(RefreshCase):
+    def test_the_handler_runs_over_the_workers_table(self):
+        services = Mock(dynamodb_table=self.table)
+        with patch.object(startgg_refresh.aws_client, "get_aws_services", return_value=services), \
+                self.assertLogs(level="INFO"):
+            self.assertEqual(startgg_refresh.handler({"source": "aws.events"}, None)["refreshed"], 0)
+
+    def test_its_complete_check_mirrors_the_bots(self):
+        self.assertEqual(set(startgg_refresh.KIND_TYPE_PAIRS), set(event_helper.TYPE_LABELS))
+        self.assertEqual({frozenset(g) for g in startgg_refresh.GAME_LISTS},
+                         {frozenset(g.games) for g in event_helper.GAME_CHOICES.values()})
+        self.assertEqual(list(startgg_refresh.REGIONS), list(event_helper.REGIONS))
+        self.assertEqual(list(startgg_refresh.TIMEZONES), list(event_helper.TIMEZONES))
+
+    def test_it_reads_start_gg_links_as_the_bot_stores_them(self):
+        for typed in ("https://www.start.gg/tournament/Frosty-Faustings-XIX-2027/details", "https://start.gg/midweekmelty",
+                      "https://www.start.gg/House-Party/details", "https://challonge.com/x",
+                      "https://www.start.gg/league/melty/details", "https://www.start.gg/melty_weekly"):
+            with self.subTest(typed=typed):
+                stored = event_helper.normalize_event_url(typed)
+                self.assertEqual(startgg_refresh.startgg_link(stored),
+                                 (event_helper.startgg_slug(stored), event_helper.startgg_short_name(stored)))
+
+    def test_the_cron_handler_is_in_the_worker_package(self):
+        with open(startgg_refresh.__file__, encoding="utf-8") as module:
+            self.assertIn("def handler(event, context):", module.read())
+        self.assertEqual(json.loads(json.dumps(startgg_refresh.PACE_SECONDS)), 1.6)
+
+
+if __name__ == "__main__":
+    unittest.main()
