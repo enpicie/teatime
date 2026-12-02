@@ -1,9 +1,10 @@
 # Teatime events — design
 
-Status: **approved to build release 1, 2026-12-01** (Noah: "you can go ahead and build"), **command
-design changed by Noah on 2026-12-02** before release. Release 1 (sections 2–3 and the stream, 2.8)
-is built on branch `event-kinds-games`, not yet released. Noah's priority, 2026-12-02: "making sure
-the command behavior still works well and that the data in the database is clean and populated".
+Status: **release 1 is live as version 1.2.0, released 2026-12-02** on Noah's go-ahead ("run that
+plan, build it all"). The three live events were migrated the same day (Appendix A.1) and the refresh
+was run once by hand; all three records satisfy the invariant (2.7). `/event-list` was deleted at
+Discord. Noah's priority, 2026-12-02: "making sure the command behavior still works well and that the
+data in the database is clean and populated". Still to do in Discord: the first live saves (section 6).
 The read API (section 4) is designed and **held**. The start.gg refresh (3.8) was approved on
 2026-12-02 and is built; the rest of the earlier sync proposal is not (Appendix B).
 
@@ -678,7 +679,7 @@ A release with the schedule and without the policy fails at `terraform apply`.
 5. **First live saves:** the checks in 3.4, and, on a series with a short link the API doesn't
    resolve, that the website redirect answers from the Lambda for a lowercased short name (3.8).
 
-### Release 1 — kinds, games, the split commands, the stream, the start.gg refresh (built, not released)
+### Release 1 — kinds, games, the split commands, the stream, the start.gg refresh (released as 1.2.0, 2026-12-02)
 
 - **Code:** `kind`, `games`; the commands (3.2), forms (3.3), form ids (3.4), dates (2.5), saving
   (3.5), every reply in 3.7; the organizer as creator; an Online event's stored zone; the record
