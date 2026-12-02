@@ -22,6 +22,7 @@ only logs (the file is left as an orphan).
 """
 import io
 import logging
+import re
 import secrets
 import warnings
 from datetime import datetime, timezone
@@ -46,6 +47,8 @@ SIZE_LABELS = {"icon": "2 MB", "banner": "5 MB"}
 # Where Discord serves an attachment's `url` (and its media proxy).
 DISCORD_CDN_HOSTS = ("cdn.discordapp.com", "media.discordapp.net")
 IMAGE_KEY_PREFIX = "events/"
+# MIRROR: src/commands/image/image_helper.py STORED_NAME — keep in sync.
+STORED_NAME = r"(icon|banner)-[0-9a-f]{16}\.(png|jpg|webp)"
 
 # The formats kept, by Pillow's name: (file extension, Content-Type).
 FORMATS = {"PNG": ("png", "image/png"), "JPEG": ("jpg", "image/jpeg"), "WEBP": ("webp", "image/webp")}
@@ -142,12 +145,18 @@ def image_url(key: str) -> str:
     return f"https://{constants.IMAGES_HOST}/{key}"
 
 
+def is_stored_key(key, event_id: str) -> bool:
+    """Exactly events/<event_id>/<icon|banner>-<16 hex>.<png|jpg|webp>."""
+    return isinstance(key, str) and re.fullmatch(
+        rf"{IMAGE_KEY_PREFIX}{re.escape(event_id)}/{STORED_NAME}", key) is not None
+
+
 def stored_key(url, event_id: str) -> Optional[str]:
     """The bucket key of a hand-set image of this event, or None for any other URL."""
     if not startgg_lookup.is_hand_set(url):
         return None
     key = url.removeprefix(f"https://{constants.IMAGES_HOST}/")
-    return key if key.startswith(f"{IMAGE_KEY_PREFIX}{event_id}/") else None
+    return key if is_stored_key(key, event_id) else None
 
 
 def delete_file(s3_client, key: str) -> bool:
@@ -256,7 +265,7 @@ def handle_image_cleanup(details: dict, aws_services) -> None:
     """After an event is removed: delete its stored files. No reply (None)."""
     event_id = details["event_id"]
     for key in details.get("keys") or []:
-        if isinstance(key, str) and key.startswith(f"{IMAGE_KEY_PREFIX}{event_id}/"):
+        if is_stored_key(key, event_id):
             delete_file(aws_services.s3_client, key)
         else:
             logger.warning(f"[event_images] cleanup skipped a key outside event={event_id}")

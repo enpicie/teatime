@@ -6,6 +6,7 @@ or were set by hand (on Teatime's own image host, IMAGES_HOST, under
 field. The deferred worker stores and deletes the files; the bot only checks
 and dispatches.
 """
+import re
 from typing import List, Optional
 from urllib.parse import urlsplit
 
@@ -25,6 +26,12 @@ FILE_TYPES = [".png", ".jpg", ".jpeg", ".webp"]
 
 STARTGG_IMAGE_HOST = "images.start.gg"
 IMAGE_URL_MAX = 2000
+# MIRROR: jobs/deferred_worker/worker_startgg_api.py _IMAGE_URL_CHARS — keep in sync.
+# Printable ASCII with no space or backslash: nothing a reader could parse two ways.
+_IMAGE_URL_CHARS = re.compile(r"[!-\[\]-~]+")
+# MIRROR: jobs/deferred_worker/event_images.py STORED_NAME — keep in sync.
+# The one form a stored image's key takes after events/<event_id>/.
+STORED_NAME = r"(icon|banner)-[0-9a-f]{16}\.(png|jpg|webp)"
 
 # The deferred worker's job names.
 # MIRROR: jobs/deferred_worker/handler.py _COMMAND_HANDLERS keys — keep in sync.
@@ -57,25 +64,40 @@ def is_hand_set(url) -> bool:
     return bool(host) and isinstance(url, str) and url.startswith(f"https://{host}/")
 
 
-def check_image_url(url, event_id: str) -> bool:
-    """The image rule: https, no login or port, at most 2000 characters, on
-    images.start.gg exactly, or on Teatime's image host exactly and under
-    /events/<this record's event_id>/."""
-    parts = _parts(url)
-    if parts is None or parts.scheme != "https" or parts.query or parts.fragment:
+def is_startgg_image_url(url) -> bool:
+    """MIRROR: jobs/deferred_worker/worker_startgg_api.py _image_url — keep in sync.
+    https on images.start.gg exactly (the whole netloc, so no login or port), at
+    most 2000 printable ASCII characters with no space or backslash. A query
+    (start.gg's ?ehk=...) is allowed, as start.gg gives it."""
+    if not isinstance(url, str) or len(url) > IMAGE_URL_MAX or not _IMAGE_URL_CHARS.fullmatch(url):
         return False
-    # The whole netloc, so a login (user@) or a port (:443) fails too.
-    host = parts.netloc.lower()
-    if host == STARTGG_IMAGE_HOST:
-        return True
-    own = images_host()
-    return bool(own) and host == own.lower() and parts.path.startswith(f"/{IMAGE_KEY_PREFIX}{event_id}/") \
-        and len(parts.path) > len(f"/{IMAGE_KEY_PREFIX}{event_id}/")
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return parts.scheme == "https" and parts.netloc.lower() == STARTGG_IMAGE_HOST
+
+
+def is_own_image_url(url, event_id: str) -> bool:
+    """Exactly https://<images host>/events/<event_id>/<icon|banner>-<16 hex>.<png|jpg|webp>:
+    the stored object's path and nothing else (no query, fragment, dot
+    segments, empty segments or percent-encoding)."""
+    host = images_host()
+    if not host or not isinstance(url, str) or not isinstance(event_id, str):
+        return False
+    pattern = rf"https://{re.escape(host)}/{IMAGE_KEY_PREFIX}{re.escape(event_id)}/{STORED_NAME}"
+    return re.fullmatch(pattern, url) is not None
+
+
+def check_image_url(url, event_id: str) -> bool:
+    """The image rule: start.gg's (is_startgg_image_url), or one stored by
+    Teatime for this record (is_own_image_url)."""
+    return is_startgg_image_url(url) or is_own_image_url(url, event_id)
 
 
 def stored_key(url, event_id: str) -> Optional[str]:
     """The bucket key of a hand-set image of this event; None for any other URL."""
-    if not is_hand_set(url) or not check_image_url(url, event_id):
+    if not is_own_image_url(url, event_id):
         return None
     return urlsplit(url).path.removeprefix("/")
 

@@ -15,8 +15,10 @@ resource "aws_dynamodb_table" "bot_table" {
   stream_enabled   = true
   stream_view_type = "KEYS_ONLY"
 
-  # The table holds the only copy of the events: a plan that would replace or
-  # destroy it fails instead of deleting them.
+  # The table holds the only copy of the events: a plan that would replace it,
+  # or destroy it while this block is in the configuration, fails. Removing this
+  # block from the configuration would destroy it (prevent_destroy is not kept in
+  # state: https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle).
   lifecycle {
     prevent_destroy = true
   }

@@ -211,7 +211,10 @@ write touches only records under one owner's `PK`.
 
 The table has a `KEYS_ONLY` stream for sites that read the table (Terraform
 output `dynamodb_stream_arn`); Teatime creates no consumer for it. The table
-has `prevent_destroy`, so a plan that would replace or destroy it fails.
+has `prevent_destroy`: a plan that would replace it, or destroy it while its block
+is in the configuration, fails. Removing its block would destroy it, and the
+same holds for the images bucket and distribution: never re-release a tag older
+than the one that added a resource (design doc, "Operations").
 
 [src/database/](./src/database/) holds the access functions and dataclass
 models. Test against a fake table with `moto` (`mock_aws`), started in `setUp`

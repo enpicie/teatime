@@ -244,6 +244,8 @@ def _save_edit(config: BotConfig, event: DiscordEvent, aws_services: AWSServices
     if (saved.kind, saved.event_type) != (kind, event_type):
         return ResponseMessage(content=bot_messages.FORM_OUT_OF_DATE)
     previous_link = saved.event_url
+    # What the read saw: the write is conditioned on these being unchanged.
+    read_images = {field: getattr(saved, field) for field in image_helper.SLOT_FIELDS.values()}
     notes = _apply_form(saved, event.get_modal_values())
     if saved.event_url != previous_link:
         # What start.gg said about the old link is gone with it; images set by hand stay.
@@ -261,8 +263,12 @@ def _save_edit(config: BotConfig, event: DiscordEvent, aws_services: AWSServices
             event.get_user_id(), event.get_display_name())
     saved.updated_at = _timestamp()
 
-    if not db_helper.put_existing_event(saved, aws_services.dynamodb_table):
+    outcome = db_helper.put_existing_event(saved, aws_services.dynamodb_table, read_images)
+    if outcome == db_helper.GONE:
         return ResponseMessage(content=bot_messages.EVENT_NOT_FOUND)
+    if outcome == db_helper.CHANGED:
+        # An image was set or removed since the read: saving would write the old one back.
+        return ResponseMessage(content=bot_messages.FORM_OUT_OF_DATE)
     print(f"[event] Saved org={saved.owner_id} event={saved.event_id}")
     return _reply_after_save(event, aws_services, saved, notes)
 

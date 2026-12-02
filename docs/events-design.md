@@ -93,9 +93,13 @@ code; stored lists stay true.
   `discord.com`, `discordapp.com` or a subdomain; no spaces, backslash, login or port; at most 200
   characters. The list is `LINK_HOSTS` in `src/commands/event/event_helper.py`. A typed link that
   breaks the rule is left out with a note.
-- **Image rule.** `https`, no login, port, query or fragment, at most 2000 characters, on
-  `images.start.gg` exactly, or on Teatime's image host exactly and under
-  `/events/<that record's event_id>/`.
+- **Image rule.** Either start.gg's: `https` on `images.start.gg` exactly, no login or port, at most
+  2000 printable ASCII characters with no space or backslash; a query (start.gg's `?ehk=…`) is
+  allowed. Or Teatime's: exactly
+  `https://<images host>/events/<that record's event_id>/<icon|banner>-<16 hex>.<png|jpg|webp>`,
+  the stored file's path and nothing else (no query, fragment, `.` or `..` segment, empty segment or
+  percent-encoding). The bot, the worker and the tests' invariant check share this rule (mirrored
+  between `src/commands/image/image_helper.py` and the worker).
 - **A start.gg link is cleaned:** a tournament link becomes `https://www.start.gg/tournament/<slug>`,
   dropping any page after the slug; a short link (`start.gg/<name>`, with or without `/details`)
   becomes `https://www.start.gg/<name>`; other start.gg pages are kept as typed and get no lookup.
@@ -277,8 +281,10 @@ Its ARN is the Terraform output `dynamodb_stream_arn`. Teatime creates no consum
 its own consumer and IAM. The weekly refresh writes `synced_at` on every linked record it checks, so
 each gives one stream record a week. Setting or removing an image gives one (two when a removal
 brings start.gg's back). An edit to the config item gives one stream record like any other write. A view type can't be changed without replacing the stream (a
-new ARN). The table has `lifecycle { prevent_destroy = true }`, so a plan that would replace or
-destroy it fails.
+new ARN). The table has `lifecycle { prevent_destroy = true }`: a plan that would replace it, or
+destroy it while its block is in the configuration, fails. It doesn't protect a resource whose
+configuration is removed ([lifecycle](https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle)): a configuration without the table's block would
+destroy it.
 
 ## 2. The bot
 
@@ -361,7 +367,11 @@ if typed; an id of any other shape gets the "form has expired" reply. Discord li
 
 On submit: the role check, the id, for an edit the ownership and invariant checks and that the
 record is still of the kind and type the form was opened for; every field's rules; the write (a new
-record only if its key is unused, an edit only if the item still exists). A changed link clears
+record only if its key is unused; an edit only if the item still exists and its `icon_url` and
+`banner_url` are still what the read, a consistent one, saw, absent included; otherwise "That event
+changed while the form was open…" and nothing is saved). The image condition matters because an
+image job can land between the read and the write, and writing the old image back could point the
+record at a file that job deleted. A changed link clears
 start.gg's images (a hand-set one stays), `current_dates` and `synced_at`, and on a Major or
 Regional also the dates.
 
@@ -453,6 +463,8 @@ Every reply is private; "nothing opens" means no form appears.
 | The file can't be stored | "I couldn't store that image. Try again in a moment." |
 | The record removed while the image was saving | "That event was removed while the image was saving, so I kept nothing."; the new file is deleted |
 | The image job can't be queued | "I couldn't start saving the image, so I changed nothing. Try again." |
+| The worker can't load its image library (Pillow) | "Images can't be saved or removed right now, so I changed nothing. Try again later."; logged; start.gg lookups are unaffected |
+| An image set or removed between an edit's read and its write | "That event changed while the form was open…"; nothing saved |
 | No image host configured | "Images aren't set up yet. Ask an admin." |
 | `/remove-icon`, `/remove-banner` with no image | "<name> has no icon, so there's nothing to remove." |
 | …on an image from start.gg | "<name>'s icon comes from start.gg, so there's nothing of yours to remove. To use a different one, use `/set-icon`." |
@@ -553,7 +565,9 @@ been seen yet.
   worker and queue (`deferred_worker.tf`), the start.gg token (`startgg.tf`), the weekly refresh
   (`startgg_refresh.tf`), images (`images.tf`).
 - Images: `src/commands/image/` (the commands and the image rule) and
-  `jobs/deferred_worker/event_images.py` (download, checks, storage). The bucket
+  `jobs/deferred_worker/event_images.py` (download, checks, storage). The worker imports
+  `event_images`, and Pillow with it, only when an image job runs, so a missing or broken Pillow
+  fails image jobs alone. The bucket
   `teatime-images-prod-<account id>` is private (all four Block Public Access settings, ACLs off, no
   website hosting, no versioning, `prevent_destroy`). The CloudFront distribution reads it through
   Origin Access Control, and the bucket policy lets only that distribution `s3:GetObject`
@@ -642,12 +656,18 @@ been seen yet.
   refresh by hand after rolling forward again. Rolling back Terraform to a version without the
   weekly refresh removes it. Rolling back to 1.2.1 or earlier takes access from that tag's
   `config.env` again (organizer role `1577055175468654673`), not from the config item.
-  Rolling back to a version without images: its Terraform would destroy the bucket and distribution,
-  which `prevent_destroy` refuses, so that release fails at plan. Roll back the code instead (a new
-  tag that reverts the code and keeps `images.tf`). An older bot and refresh don't know hand-set
-  images: the lookup replaces or removes them with start.gg's, a changed link clears them, and a
-  removed event's files stay. Hand-set URLs that survive keep working; the files they lose stay in
-  the bucket as orphans.
+- **Never re-release a tag older than 1.3.0.** `prevent_destroy` guards only resources still in the
+  configuration; it "doesn't prevent Terraform from destroying a resource if you remove its
+  configuration" ([lifecycle](https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle)). An older tag has no `images.tf`, so its plan destroys
+  the distribution, its origin access control and response headers policy, the bucket policy, public
+  access block and ownership controls, the worker's S3 policy, and the bucket. With files in the bucket, deleting the bucket fails and leaves the apply half done, with
+  every hand-set image broken; with the bucket empty, the bucket is deleted. The only safe way back
+  is a new tag that reverts the code and keeps `images.tf`. Even then, code older than 1.3.0 doesn't
+  know hand-set images: its lookup replaces or removes them with start.gg's, a changed link clears
+  them, and a removed event's files stay; the files they lose stay in the bucket as orphans.
+- **A half-failed first apply:** if Terraform marks a resource with `prevent_destroy` as tainted, the
+  next plan is refused (replacing it means destroying it) until someone runs `terraform untaint` by
+  hand, which the pipeline doesn't offer.
 - **The images base URL** for a reader to allow, with an AWS login:
 
   ```bash

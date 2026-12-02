@@ -5,7 +5,6 @@ import time
 import worker_aws_client as aws_client
 import worker_messages
 import discord_followup
-import event_images
 import startgg_lookup
 
 logger = logging.getLogger()
@@ -17,11 +16,26 @@ logger.setLevel(logging.INFO)
 # MIRROR: src/commands/event/event_commands.py STARTGG_LOOKUP_JOB and
 # src/commands/image/image_helper.py IMAGE_SET_JOB, IMAGE_REMOVE_JOB,
 # IMAGE_CLEANUP_JOB — keep in sync.
+def _image_job(name: str):
+    """An image job, importing event_images (and through it Pillow) only when
+    one runs: a missing or broken Pillow then fails image jobs alone, never the
+    start.gg lookup. Unavailable, the job answers and writes nothing."""
+    def run(details: dict, aws_services):
+        try:
+            import event_images
+        except Exception as e:
+            logger.error(f"[deferred_worker] image jobs unavailable: {type(e).__name__}: {e}")
+            # image-cleanup has no reply: the removed event's files stay as orphans.
+            return None if name == "handle_image_cleanup" else {"content": worker_messages.IMAGES_UNAVAILABLE}
+        return getattr(event_images, name)(details, aws_services)
+    return run
+
+
 _COMMAND_HANDLERS = {
     "startgg-lookup": startgg_lookup.handle_startgg_lookup,
-    "image-set": event_images.handle_image_set,
-    "image-remove": event_images.handle_image_remove,
-    "image-cleanup": event_images.handle_image_cleanup,
+    "image-set": _image_job("handle_image_set"),
+    "image-remove": _image_job("handle_image_remove"),
+    "image-cleanup": _image_job("handle_image_cleanup"),
 }
 
 

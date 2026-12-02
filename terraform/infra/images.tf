@@ -11,6 +11,11 @@
 # (https://registry.terraform.io/providers/hashicorp/aws/latest/docs).
 # OAC and its bucket policy:
 # https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html
+#
+# prevent_destroy below refuses a plan that replaces the bucket or the
+# distribution, or destroys them while this file is in the configuration.
+# Removing this file (re-releasing a tag older than 1.3.0) destroys them: never
+# do that (docs/events-design.md, "Operations").
 
 # S3 bucket names are global: the account id makes this one unique without a guess.
 data "aws_caller_identity" "current" {}

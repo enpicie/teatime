@@ -2,6 +2,7 @@
 requests.get), the checks Pillow makes on the real bytes, the bucket (moto S3)
 and the record (moto DynamoDB). Every image is made here with Pillow."""
 import io
+import sys
 import re
 from unittest.mock import MagicMock, patch
 
@@ -286,7 +287,8 @@ class TestCleanup(ImageCase):
         error = ClientError({"Error": {"Code": "AccessDenied", "Message": "no"}}, "DeleteObject")
         with patch.object(self.s3, "delete_object", side_effect=error), self.assertLogs(level="WARNING") as logs:
             event_images.handle_image_cleanup({"owner_id": ORG, "event_id": EVENT_ID,
-                                               "keys": [f"events/{EVENT_ID}/icon-1.png"]}, self.services)
+                                               "keys": [f"events/{EVENT_ID}/icon-0123456789abcdef.png"]},
+                                              self.services)
         self.assertTrue(any("orphan left" in line for line in logs.output))
 
     def test_the_handler_leaves_the_reply_alone(self):
@@ -392,3 +394,79 @@ class TestImageExpressions(ImageCase):
                     self.assertNotIn("PK", re.findall(r"(?<![#:\w])[A-Za-z_]\w*", call[key]))
         self.assertEqual(recording.calls[0]["ExpressionAttributeNames"],
                          {"#image": "icon_url", "#updated": "updated_at", "#pk": "PK"})
+
+
+class TestWithoutPillow(ImageCase):
+    """A missing or broken Pillow in the layer: only image jobs fail."""
+    def without_pillow(self):
+        patcher = patch.dict(sys.modules, {"PIL": None, "PIL.Image": None})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        sys.modules.pop("event_images", None)
+        self.addCleanup(sys.modules.__setitem__, "event_images", event_images)
+
+    def process(self, command_name, details):
+        payload = {"command_name": command_name, "event_body": {"application_id": "1", "token": "t"},
+                   "details": details}
+        with patch.object(handler.discord_followup, "edit_original") as edit, \
+                patch.object(handler.aws_client, "get_aws_services", return_value=self.services):
+            handler._process_record(payload)
+        return edit
+
+    def test_the_start_gg_lookup_still_runs(self):
+        from tests.deferred_worker.test_startgg_lookup import DETAILS
+        self.without_pillow()
+        self.answer(IMAGES)
+        edit = self.process("startgg-lookup", DETAILS)
+        self.assertEqual(self.saved()["start_at"], "2027-02-14T15:00:00Z")
+        self.assertEqual(self.saved()["icon_url"], ICON)
+        self.assertIn("Frosty Faustings XIX", edit.call_args.kwargs["content"])
+
+    def test_an_image_job_answers_and_writes_nothing(self):
+        self.without_pillow()
+        before = self.saved()
+        with self.assertLogs(level="ERROR") as logs:
+            edit = self.process("image-set", self.details())
+        self.assertEqual(edit.call_args.kwargs["content"], worker_messages.IMAGES_UNAVAILABLE)
+        self.assertEqual(self.saved(), before)
+        self.assertEqual(self.keys(), [])
+        self.mock_get.assert_not_called()
+        self.assertTrue(any("image jobs unavailable" in line for line in logs.output))
+        with self.assertLogs(level="ERROR"):
+            edit = self.process("image-cleanup", {"owner_id": ORG, "event_id": EVENT_ID, "keys": []})
+        edit.assert_not_called()
+
+
+class TestOneImageRule(ImageCase):
+    """The bot's rule (also the invariant's) and the worker's agree."""
+    def test_start_gg_urls_are_judged_the_same_by_the_bot_and_the_worker(self):
+        import commands.image.image_helper as image_helper
+        import worker_startgg_api
+        urls = [
+            ICON, f"{ICON}?ehk=abc123&ehkOptimized=xyz", f"{ICON}#frag",
+            ICON.replace("https:", "http:"), ICON.replace("images.start.gg", "IMAGES.START.GG"),
+            ICON.replace("images.start.gg", "images.start.gg:443"),
+            ICON.replace("images.start.gg", "user@images.start.gg"),
+            ICON.replace("images.start.gg", "cdn.images.start.gg"),
+            ICON.replace("images.start.gg", "images.start.gg.evil.example"),
+            ICON + " x", ICON + "\\x", "https://images.start.gg/" + "a" * 2000, "", None,
+            f"https://{HOST}/events/{EVENT_ID}/icon-0123456789abcdef.png",
+        ]
+        for url in urls:
+            with self.subTest(url=url):
+                worker = worker_startgg_api._image_url(url) is not None
+                self.assertEqual(image_helper.is_startgg_image_url(url), worker)
+                if url != f"https://{HOST}/events/{EVENT_ID}/icon-0123456789abcdef.png":
+                    self.assertEqual(image_helper.check_image_url(url, EVENT_ID), worker)
+
+    def test_the_worker_stores_only_keys_the_bot_and_the_invariant_accept(self):
+        import commands.image.image_helper as image_helper
+        for slot, kind in (("icon", "PNG"), ("banner", "JPEG")):
+            with self.subTest(slot=slot):
+                self.upload(picture(kind, (300, 300)), slot=slot)
+                url = self.saved()[f"{slot}_url"]
+                self.assertTrue(image_helper.check_image_url(url, EVENT_ID))
+                self.assertEqual(event_images.stored_key(url, EVENT_ID), image_helper.stored_key(url, EVENT_ID))
+                record_invariant.assert_clean(self, self.saved())
+        self.assertIsNone(event_images.stored_key(f"https://{HOST}/events/{EVENT_ID}/../x/icon-0123456789abcdef.png",
+                                                  EVENT_ID))

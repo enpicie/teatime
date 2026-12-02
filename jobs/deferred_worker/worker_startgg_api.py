@@ -82,6 +82,7 @@ BANNER_IMAGE_TYPE = "banner"
 IMAGE_HOST = "images.start.gg"
 MAX_IMAGE_URL_LENGTH = 2000
 # Printable ASCII with no space or backslash: nothing a reader could parse two ways.
+# MIRROR: src/commands/image/image_helper.py _IMAGE_URL_CHARS — keep in sync.
 _IMAGE_URL_CHARS = re.compile(r"[!-\[\]-~]+")
 
 
@@ -140,6 +141,7 @@ def _to_utc(unix_ts: object) -> str | None:
         return None
 
 
+# MIRROR: src/commands/image/image_helper.py is_startgg_image_url — keep in sync.
 def _image_url(value: object) -> str | None:
     """The link when it is https on IMAGE_HOST exactly, at most
     MAX_IMAGE_URL_LENGTH characters, with no login or port; otherwise None."""

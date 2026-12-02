@@ -292,3 +292,123 @@ class TestTheImageRule(ImageTestCase):
                 record_invariant.assert_clean(self, {**item, "icon_url": url})
         with self.assertRaises(AssertionError):
             record_invariant.assert_clean(self, {**item, "icon_url": f"https://{HOST}/events/zzzzzz/icon-1.png"})
+
+
+class TestAnImageSetDuringAnEditSave(ImageTestCase):
+    """The set job lands between the edit save's read and its write. The save
+    must not write the old image back: if the old one was hand-set, the set
+    job has deleted its file."""
+    NEW = f"https://{HOST}/events/EVENT/icon-fedcba9876543210.png"
+
+    def save_with_a_set_landing_in_between(self, ref, command, option, details):
+        new = self.NEW.replace("EVENT", ref.split("|")[1])
+        real_get = event_commands.db_helper.get_event_or_fail
+
+        def read_then_set(*args):
+            found = real_get(*args)
+            self.set_image("icon_url", new, ref=ref)  # what the worker's set job writes
+            return found
+
+        modal = self.run_command(command, {option: ref})
+        with patch.object(event_commands.db_helper, "get_event_or_fail", side_effect=read_then_set):
+            response = self.submit(modal["data"]["custom_id"], details)
+        return response, new
+
+    def test_the_save_is_refused_and_the_new_image_kept(self):
+        before_cases = {"hand-set": self.hand_set_url("icon"), "from start.gg": STARTGG_ICON, "none": None}
+        for case, before in before_cases.items():
+            with self.subTest(case=case):
+                if before:
+                    self.set_image("icon_url", before)
+                else:
+                    self.table.update_item(Key=self.key(self.ref_), UpdateExpression="REMOVE #f",
+                                           ExpressionAttributeNames={"#f": "icon_url"})
+                stored_before = self.stored()
+                response, new = self.save_with_a_set_landing_in_between(
+                    self.ref_, "series-edit", "series", {**SERIES_DETAILS, "description": "Changed text"})
+                self.assertEqual(response["data"]["content"], bot_messages.FORM_OUT_OF_DATE)
+                saved = self.stored()
+                # Nothing of the save was written; the record points at the new file, never the old one.
+                self.assertEqual(saved, {**stored_before, "icon_url": new})
+                self.assertEqual(self.queued(), [])
+
+    def test_an_event_edit_is_held_to_the_same_rule(self):
+        self.add_event("major", name="A Major")
+        ref = self.ref(index=0)
+        self.queued()
+        response, new = self.save_with_a_set_landing_in_between(ref, "event-edit", "event", MAJOR_DETAILS)
+        self.assertEqual(response["data"]["content"], bot_messages.FORM_OUT_OF_DATE)
+        self.assertEqual(self.stored(ref)["icon_url"], new)
+
+    def test_without_a_change_the_save_goes_through_and_names_every_attribute(self):
+        self.set_image("icon_url", self.hand_set_url("icon"))
+        calls = []
+        real_put = self.table.put_item
+
+        def recording_put(**kwargs):
+            calls.append(kwargs)
+            return real_put(**kwargs)
+
+        modal = self.run_command("series-edit", {"series": self.ref_})
+        with patch.object(self.table, "put_item", side_effect=recording_put):
+            self.submit(modal["data"]["custom_id"], {**SERIES_DETAILS, "description": "Changed text"})
+        self.assertEqual(self.stored()["description"], "Changed text")
+        [call] = calls
+        self.assertEqual(call["ConditionExpression"],
+                         "attribute_exists(#pk) AND #img0 = :img0 AND attribute_not_exists(#img1)")
+        self.assertEqual(call["ExpressionAttributeNames"], {"#pk": "PK", "#img0": "icon_url", "#img1": "banner_url"})
+
+    def test_the_read_before_the_save_is_consistent(self):
+        calls = []
+        real_get = self.table.get_item
+
+        def recording_get(**kwargs):
+            calls.append(kwargs)
+            return real_get(**kwargs)
+
+        modal = self.run_command("series-edit", {"series": self.ref_})
+        with patch.object(self.table, "get_item", side_effect=recording_get):
+            self.submit(modal["data"]["custom_id"], SERIES_DETAILS)
+        event_reads = [c for c in calls if c["Key"]["SK"].startswith("EVENT#")]
+        self.assertTrue(event_reads)
+        self.assertTrue(all(c.get("ConsistentRead") is True for c in event_reads))
+
+
+class TestTheImageRuleExactly(ImageTestCase):
+    def test_start_gg_may_carry_a_query_teatimes_host_never(self):
+        self.assertTrue(image_helper.check_image_url(f"{STARTGG_ICON}?ehk=abc123&ehkOptimized=xyz", "k7q2mz"))
+        own = f"https://{HOST}/events/k7q2mz/icon-0123456789abcdef.png"
+        self.assertTrue(image_helper.check_image_url(own, "k7q2mz"))
+        for suffix in ("?ehk=abc", "?", "#top", "#"):
+            with self.subTest(suffix=suffix):
+                self.assertFalse(image_helper.check_image_url(own + suffix, "k7q2mz"))
+
+    def test_teatimes_host_takes_exactly_the_stored_objects_path(self):
+        base = f"https://{HOST}/events/k7q2mz"
+        good = [f"{base}/icon-0123456789abcdef.png", f"{base}/banner-fedcba9876543210.jpg",
+                f"{base}/banner-00000000000000ff.webp"]
+        bad = [
+            f"{base}/../other1/icon-0123456789abcdef.png",
+            f"{base}/./icon-0123456789abcdef.png",
+            f"{base}//icon-0123456789abcdef.png",
+            f"https://{HOST}/events//k7q2mz/icon-0123456789abcdef.png",
+            f"{base}%2Ficon-0123456789abcdef.png",
+            f"{base}/%2e%2e/other1/icon-0123456789abcdef.png",
+            f"{base}/icon-0123456789abcdef%2Epng",
+            f"{base}/icon-0123456789abcdef.png/",
+            f"{base}/icon-0123456789ABCDEF.png",
+            f"{base}/icon-0123456789abcde.png",
+            f"{base}/avatar-0123456789abcdef.png",
+            f"{base}/icon-0123456789abcdef.gif",
+            f"{base}/icon-0123456789abcdef.svg",
+            f"{base}/sub/icon-0123456789abcdef.png",
+            f"https://{HOST.upper()}/events/k7q2mz/icon-0123456789abcdef.png",
+        ]
+        for url in good:
+            with self.subTest(url=url):
+                self.assertTrue(image_helper.check_image_url(url, "k7q2mz"))
+                self.assertEqual(image_helper.stored_key(url, "k7q2mz"), url.split(f"{HOST}/")[1])
+        for url in bad:
+            with self.subTest(url=url):
+                self.assertFalse(image_helper.check_image_url(url, "k7q2mz"))
+                self.assertIsNone(image_helper.stored_key(url, "k7q2mz"))
