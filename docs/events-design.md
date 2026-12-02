@@ -2,14 +2,16 @@
 
 Teatime owns the data for Melty Blood events: Actress Again Current Code (AACC) and Type Lumina.
 Trusted organizers add, edit and remove events through a Discord bot; a start.gg lookup fills in
-dates and images; sites read the table directly. Teatime names and depends on no site that reads it.
+dates and images, and organizers can set images by hand; sites read the table directly. Teatime names and depends on no site that reads it.
 
 Three parts, one AWS deployment (prod, us-east-2):
 
 - **The table**, `teatime-data-prod` (DynamoDB, pay-per-request), with a stream of changes.
 - **The bot**: a Lambda behind API Gateway that answers Discord's slash commands, forms and buttons.
-- **The worker**: a Lambda fed by SQS that does the start.gg lookup after a save, and a second Lambda
-  from the same package that runs the lookup over the whole table once a week.
+- **The worker**: a Lambda fed by SQS that does the start.gg lookup after a save and stores
+  uploaded images, and a second Lambda from the same package that runs the lookup over the whole
+  table once a week.
+- **Images**: a private S3 bucket of uploaded images behind a CloudFront distribution.
 
 ## 1. The data
 
@@ -81,9 +83,9 @@ code; stored lists stay true.
 | `description` | ✓ | ✓ | ✓ | optional, up to 500, newlines kept | form |
 | `event_url` | optional | optional | required | link rule; a start.gg link is cleaned | form |
 | `community_url` | optional | never | optional | link rule | form |
-| `icon_url`, `banner_url` | ✓ | ✓ | ✓ | the tournament's first `profile` / `banner` image; image rule | start.gg |
+| `icon_url`, `banner_url` | ✓ | ✓ | ✓ | one image each; image rule (Images, below) | start.gg, or set by hand |
 | `synced_at` | with a start.gg link | with a start.gg link | with a start.gg link | UTC time of the last successful start.gg lookup | start.gg |
-| `created_at`, `updated_at` | ✓ | ✓ | ✓ | UTC; `updated_at` is the last save by an organizer, never a lookup | bot |
+| `created_at`, `updated_at` | ✓ | ✓ | ✓ | UTC; `updated_at` is the last change by an organizer (a save, or setting or removing an image), never a lookup | bot, worker |
 
 - **Text rule.** Plain text, never HTML. Control characters are dropped; single-line fields have
   whitespace collapsed.
@@ -91,10 +93,31 @@ code; stored lists stay true.
   `discord.com`, `discordapp.com` or a subdomain; no spaces, backslash, login or port; at most 200
   characters. The list is `LINK_HOSTS` in `src/commands/event/event_helper.py`. A typed link that
   breaks the rule is left out with a note.
-- **Image rule.** `https` on `images.start.gg` exactly, at most 2000 characters, no login or port.
+- **Image rule.** `https`, no login, port, query or fragment, at most 2000 characters, on
+  `images.start.gg` exactly, or on Teatime's image host exactly and under
+  `/events/<that record's event_id>/`.
 - **A start.gg link is cleaned:** a tournament link becomes `https://www.start.gg/tournament/<slug>`,
   dropping any page after the slug; a short link (`start.gg/<name>`, with or without `/details`)
   becomes `https://www.start.gg/<name>`; other start.gg pages are kept as typed and get no lookup.
+
+### Images
+
+`icon_url` and `banner_url` each hold one image, from one of two places:
+
+- **start.gg:** the tournament's first `profile` / `banner` image, on `images.start.gg`. Only the
+  lookup writes these.
+- **Set by hand:** an organizer's upload (`/set-icon`, `/set-banner`), stored by Teatime and served
+  from its own image host, a CloudFront domain:
+
+  ```
+  https://<images host>/events/<event_id>/<icon|banner>-<16 hex>.<png|jpg|webp>
+  https://d1a2b3c4d5e6f7.cloudfront.net/events/k7q2mz/icon-3f9c2a7d1e5b8c04.png
+  ```
+
+The host tells them apart; there is no other field. The host comes from the distribution Terraform
+creates (output `images_base_url`) and reaches all three Lambdas as `IMAGES_HOST`; nothing has it
+written in. A hand-set image is never written or removed by the lookup or the refresh. Every upload
+gets a new name, so a URL never changes what it shows. An icon is square; a banner is any shape.
 
 ### `current_dates`
 
@@ -239,6 +262,10 @@ path, still listed by `/event-remove` and removable, and skipped by the weekly r
 - A Major's or Regional's dates are the tournament's own, only from start.gg. A standalone record
   without `start_at` has no dates yet.
 - `synced_at` (any record with a start.gg link) is when start.gg was last read; it changes weekly.
+- Images are on `images.start.gg` or on Teatime's image host, the Terraform output
+  `images_base_url` (`https://<id>.cloudfront.net`); allow both hosts. Both are public over HTTPS and
+  need no key. Teatime's images answer any origin (`Access-Control-Allow-Origin: *` on a request
+  with an `Origin`), so a canvas or `fetch` can use them; a URL never changes what it shows.
 - All text is plain text: render it as text, never HTML. Ignore attributes not listed here.
 
 ### The stream
@@ -248,8 +275,8 @@ changed item's `PK` and `SK`, so a reader rescans on any record
 ([DynamoDB Streams](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html)).
 Its ARN is the Terraform output `dynamodb_stream_arn`. Teatime creates no consumer; a reader creates
 its own consumer and IAM. The weekly refresh writes `synced_at` on every linked record it checks, so
-each gives one stream record a week. An edit to the config item gives one stream record like any
-other write. A view type can't be changed without replacing the stream (a
+each gives one stream record a week. Setting or removing an image gives one (two when a removal
+brings start.gg's back). An edit to the config item gives one stream record like any other write. A view type can't be changed without replacing the stream (a
 new ARN). The table has `lifecycle { prevent_destroy = true }`, so a plan that would replace or
 destroy it fails.
 
@@ -278,13 +305,17 @@ up. `/help` reads nothing. Every reply is private to the caller.
 | `/event-edit` | `event` (pick list) | the same, filled in |
 | `/event-remove` | `event` (pick list) | Remove / Cancel buttons |
 | `/help` | none | the commands, briefly |
+| `/set-icon` | `event` (pick list), `image` (file upload) | replaces the icon with the upload |
+| `/set-banner` | `event` (pick list), `image` (file upload) | replaces the banner with the upload |
+| `/remove-icon` | `event` (pick list) | Remove / Cancel buttons, for an icon set by hand |
+| `/remove-banner` | `event` (pick list) | Remove / Cancel buttons, for a banner set by hand |
 
 - `game`: Actress Again Current Code (`aacc`), Type Lumina (`lumina`), Both (`both`). `region`: the
   five regions.
 - **Pick lists** (autocomplete): the caller's records (every record for an admin) whose name contains
   what was typed, up to 25, labelled `Name (Region, Type label, games)`. `/series-edit` lists series
-  and `/event-edit` standalone events, both only records that satisfy the invariant; `/event-remove`
-  lists every record.
+  and `/event-edit` standalone events, both only records that satisfy the invariant; the four image
+  commands list every record that satisfies it; `/event-remove` lists every record.
 - A record's name, games, region, kind and type can't be edited: remove it and add it again.
 - The organizer is the person who adds the record. When the owner saves an edit, `organizer_name` is
   refreshed from their display name; an admin's save leaves it.
@@ -318,6 +349,7 @@ command decided:
 | Edit series | `series-save|<owner_id>|<event_id>` | 54 |
 | Edit event | `event-save|<owner_id>|<event_id>|<type>` | 55 |
 | Edit details / Remove / Cancel | `event-details|<ref>` / `event-remove|<ref>` / `event-cancel` | 56 / 55 / 12 |
+| Remove an image | `image-remove|<icon or banner>|<ref>` | 48 |
 
 Codes: type `o`/`m`/`r`, region `0`–`4`, game `a`/`l`/`b`. Everything is checked again on submit as
 if typed; an id of any other shape gets the "form has expired" reply. Discord limits a custom_id to
@@ -329,8 +361,9 @@ if typed; an id of any other shape gets the "form has expired" reply. Discord li
 
 On submit: the role check, the id, for an edit the ownership and invariant checks and that the
 record is still of the kind and type the form was opened for; every field's rules; the write (a new
-record only if its key is unused, an edit only if the item still exists). A changed link clears the
-images, `current_dates` and `synced_at`, and on a Major or Regional also the dates.
+record only if its key is unused, an edit only if the item still exists). A changed link clears
+start.gg's images (a hand-set one stays), `current_dates` and `synced_at`, and on a Major or
+Regional also the dates.
 
 A record with a start.gg tournament or short link replies "Saving… checking start.gg." and hands the
 lookup to the worker, which edits the reply into the result. Otherwise it replies at once:
@@ -338,6 +371,48 @@ lookup to the worker, which edits the reply into the result. Otherwise it replie
 Discord timestamps (`<t:UNIX:f>`, shown in each reader's zone), notes, and an **Edit details** button.
 When the lookup gives `current_dates`, the reply adds `Current edition on start.gg: AACC <start>,
 Type Lumina <start>`.
+
+### Setting and removing images
+
+**Setting.** `/set-icon` and `/set-banner` always replace the image, whether it came from start.gg
+or was set by hand. `image` is an ATTACHMENT option (type 11); Discord puts the upload in the
+interaction's `resolved.attachments`, keyed by the option's value, as an attachment object with
+`url`, `size`, `content_type`, `width`, `height`, `filename`
+([Application Commands](https://docs.discord.com/developers/interactions/application-commands),
+[Attachment Object](https://docs.discord.com/developers/resources/message)). The option offers
+`.png`, `.jpg`, `.jpeg`, `.webp` through `file_types`, which "only matches against the file
+extension": a convenience, never a check. Discord's copy expires (an attachment CDN URL is signed
+with an expiry, [Signed Attachment CDN URLs](https://docs.discord.com/developers/reference)), so
+Teatime keeps its own.
+
+1. The bot checks the role, ownership and the invariant, that the upload is there, that its `url` is
+   `https` on `cdn.discordapp.com` or `media.discordapp.net`, and Discord's declared `size` against
+   the cap (2 MB icon, 5 MB banner). It replies "Saving… checking the image." and hands the rest to
+   the worker.
+2. The worker checks the host again and downloads with a 5-second connect and 20-second read
+   timeout, no redirects, counting bytes as they arrive and stopping past the cap (the declared size
+   isn't trusted).
+3. Pillow reads the real format and size from the bytes: PNG, JPEG or WebP only; at most 4096 pixels
+   on each side (Pillow refuses more than 4096×4096 pixels before decoding, so a small file can't
+   unpack into a huge image); `verify()`, then a full decode, which catches a cut-short file; an
+   icon must be square.
+4. The file is stored at `events/<event_id>/<icon|banner>-<random>.<ext>` with its `Content-Type`
+   and `Cache-Control: public, max-age=31536000, immutable`.
+5. The record is pointed at it (and `updated_at` set) only if the record still exists; if it doesn't,
+   the new file is deleted again.
+6. The image it replaced is deleted, if it was set by hand.
+7. The reply becomes `Saved the icon of <name>: <url>`. Any failure leaves the record as it was.
+
+**Removing.** Only an image set by hand can be removed; for one from start.gg, or none, the command
+says so and changes nothing. Otherwise it asks, with Remove and Cancel (`/event-remove`'s Cancel).
+Remove checks everything again, replies "Removing…", and the worker removes the attribute (only if
+it still holds that image) and the file. On a record with a start.gg tournament or short link it
+then runs the lookup, so start.gg's image comes back when the tournament has one; the reply says
+which happened.
+
+**With the event commands.** A changed link clears start.gg's images and keeps hand-set ones.
+Removing a record hands the deletion of its stored files to the worker; if that can't be queued or
+fails, the files are left as orphans with a log line, and the removal still succeeds.
 
 ### Replies for every bad path
 
@@ -367,6 +442,24 @@ Every reply is private; "nothing opens" means no form appears.
 | start.gg unreachable, no such tournament, link leads to none, no dates, token missing | the lookup writes nothing; the reply shows the dates kept and the reason |
 | The record changed or was removed during the lookup | "That event was removed, or its link or type changed…"; nothing written |
 | A command Teatime no longer has (still registered at Discord) | "That command is no longer part of Teatime… See `/help`." |
+| `/set-icon`, `/set-banner` with no file, or the file missing from `resolved` | "I couldn't find the file, so I changed nothing…" |
+| The file's `url` not `https` on Discord's CDN | "That file didn't come from Discord, so I can't use it." |
+| Declared size (or the download) over the cap | "That file is larger than 2 MB." / "…5 MB." |
+| Not PNG, JPEG or WebP (GIF, SVG, a renamed text file) | "I can only use PNG, JPEG or WebP images." |
+| A damaged or cut-short image | "I couldn't read that image; the file looks damaged or cut short." |
+| More than 4096 pixels on a side, or a decompression bomb | "That image is too large: at most 4096 pixels on each side." |
+| A non-square icon | "Icons must be square; yours is 600×400." |
+| Discord's download fails (an error status, a redirect, a timeout) | "I couldn't download that file from Discord. Try again." |
+| The file can't be stored | "I couldn't store that image. Try again in a moment." |
+| The record removed while the image was saving | "That event was removed while the image was saving, so I kept nothing."; the new file is deleted |
+| The image job can't be queued | "I couldn't start saving the image, so I changed nothing. Try again." |
+| No image host configured | "Images aren't set up yet. Ask an admin." |
+| `/remove-icon`, `/remove-banner` with no image | "<name> has no icon, so there's nothing to remove." |
+| …on an image from start.gg | "<name>'s icon comes from start.gg, so there's nothing of yours to remove. To use a different one, use `/set-icon`." |
+| The image changed before Remove took effect | "That icon or its event changed before I could remove it, so nothing was removed." |
+| The removal can't be queued | "I couldn't start the removal, so nothing was removed. Try again." |
+| Removed; start.gg link: start.gg's image back / tournament has none / lookup failed | "Removed the icon of <name>. start.gg's icon is back." / "…Its tournament on start.gg has no icon." / "…I couldn't get start.gg's icon: <reason>. The weekly refresh will try again." |
+| Removed; no start.gg link | "Removed the icon of <name>." |
 
 ## 3. The start.gg lookup and the weekly refresh
 
@@ -383,6 +476,12 @@ write, only if the record still exists with the same `event_url`, `kind` and `ty
 | Online series | `current_dates`; images; `synced_at`; removes `current_start_at` / `current_end_at` |
 | Online event | `current_dates`; the overall `start_at` / `end_at`; images; `synced_at`; a short link becomes the tournament's own link |
 | Major, Regional | the tournament's `start_at` / `end_at`; images; `synced_at`; a short link becomes the tournament's own link |
+
+"Images" above means only images not set by hand: the caller names the record's hand-set images
+(the save from the record it just wrote, the refresh from the item it scanned), they are left out of
+the write, and each image written is conditioned on being absent or on `images.start.gg`. An image
+set by hand in between fails the whole write (reported as changed) rather than being replaced. A
+tournament without an image removes start.gg's old one, never a hand-set one.
 
 A standalone event that would get no start is a failed lookup; an online record that would get no
 `current_dates` has it removed. A failed lookup writes nothing. `updated_at` is never touched. A
@@ -452,10 +551,25 @@ been seen yet.
   is copied with `MIRROR` comments.
 - `terraform/infra/`: the table and stream (`dynamodb.tf`), the bot and API Gateway (`main.tf`), the
   worker and queue (`deferred_worker.tf`), the start.gg token (`startgg.tf`), the weekly refresh
-  (`startgg_refresh.tf`).
+  (`startgg_refresh.tf`), images (`images.tf`).
+- Images: `src/commands/image/` (the commands and the image rule) and
+  `jobs/deferred_worker/event_images.py` (download, checks, storage). The bucket
+  `teatime-images-prod-<account id>` is private (all four Block Public Access settings, ACLs off, no
+  website hosting, no versioning, `prevent_destroy`). The CloudFront distribution reads it through
+  Origin Access Control, and the bucket policy lets only that distribution `s3:GetObject`
+  ([Restrict access to an S3 origin](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html)).
+  The distribution: the default `*.cloudfront.net` certificate, HTTP redirected to HTTPS, GET and
+  HEAD only, AWS's managed CachingOptimized policy, a response headers policy (CORS for any origin,
+  GET and HEAD, no credentials; `X-Content-Type-Options: nosniff`), `PriceClass_100`,
+  `prevent_destroy`. Only the worker's role may write: `s3:PutObject` and `s3:DeleteObject` on
+  `events/*`. The bot and the refresh have no S3 access; all three get `IMAGES_HOST`, the worker
+  also `IMAGES_BUCKET`. Outputs: `images_bucket_name`, `images_base_url`. Pillow is in the worker's
+  `requirements.txt`; the layer is built in AWS's Lambda Python image for arm64, where pip takes
+  Pillow's `manylinux_2_28_aarch64` wheel.
 - The deploy role, `tf-apigw-ddb-lambda-sqs` (managed in `aws-tf-iam-roles`), needs
-  `EventBridgeFullAccess` for the weekly refresh's rule and target, on top of its Lambda, API
-  Gateway, SQS, DynamoDB, Secrets Manager and CloudWatch policies.
+  `EventBridgeFullAccess` for the weekly refresh's rule and target and `S3FullAccess` and
+  `CloudFrontFullAccess` for the images bucket and distribution, on top of its Lambda, API Gateway,
+  SQS, DynamoDB, Secrets Manager and CloudWatch policies.
 - Who may use the bot: the config item in the table, edited by hand (no release carries it); the
   bot's role reads it with the `dynamodb:GetItem` it already has. `config.env` holds only release
   settings. The start.gg token is the `STARTGG_API_KEY` repo
@@ -528,6 +642,28 @@ been seen yet.
   refresh by hand after rolling forward again. Rolling back Terraform to a version without the
   weekly refresh removes it. Rolling back to 1.2.1 or earlier takes access from that tag's
   `config.env` again (organizer role `1577055175468654673`), not from the config item.
+  Rolling back to a version without images: its Terraform would destroy the bucket and distribution,
+  which `prevent_destroy` refuses, so that release fails at plan. Roll back the code instead (a new
+  tag that reverts the code and keeps `images.tf`). An older bot and refresh don't know hand-set
+  images: the lookup replaces or removes them with start.gg's, a changed link clears them, and a
+  removed event's files stay. Hand-set URLs that survive keep working; the files they lose stay in
+  the bucket as orphans.
+- **The images base URL** for a reader to allow, with an AWS login:
+
+  ```bash
+  aws lambda get-function-configuration --region us-east-2 --function-name teatime-prod --query Environment.Variables.IMAGES_HOST --output text
+  ```
+
+  The base URL is `https://` and that host (the Terraform output `images_base_url`).
+- **An orphan file** (left when a cleanup failed): list a record's files and delete one that no
+  record's `icon_url` / `banner_url` points at. The bucket is `teatime-images-prod-<account id>`
+  (output `images_bucket_name`).
+
+  ```bash
+  aws s3 ls s3://<bucket>/events/<event_id>/
+  aws s3 rm s3://<bucket>/events/<event_id>/<file>
+  ```
+
 - **Hand fixes** to the table are conditional `update-item`s, conditioned on the item's current
   `event_url` and `type`; any expression naming `current_dates` (or another reserved word's
   attribute) uses `--expression-attribute-names`.
@@ -559,3 +695,10 @@ been seen yet.
 - The config item is the only source of access settings; there is no fallback.
 - No bot command changes the config item.
 - One bad entry in the admin list makes the whole config item invalid.
+- Image size caps: 2 MB for an icon, 5 MB for a banner.
+- Image formats: PNG, JPEG and WebP; animated PNG and WebP are accepted as uploaded.
+- At most 4096 pixels on each side of an image.
+- Setting or removing an image by hand sets `updated_at`.
+- Stored images are cached for a year (`immutable`): every upload gets a new name.
+- Uploads are read from `cdn.discordapp.com` and `media.discordapp.net` only.
+- A square icon is a requirement, not a choice.

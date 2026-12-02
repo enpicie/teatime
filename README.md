@@ -25,7 +25,10 @@ The bot Lambda also uses:
 - **DynamoDB** for the events, with a stream of changes for sites that read
   the table ([Database](#database))
 - **SQS → deferred worker Lambda** to read an event's dates and images from
-  start.gg, which can take longer than Discord's 3 seconds ([Deferred work](#deferred-work))
+  start.gg, and to store images organizers upload, either of which can take
+  longer than Discord's 3 seconds ([Deferred work](#deferred-work))
+- **S3 + CloudFront** for uploaded images: a private bucket the worker writes,
+  served from a `*.cloudfront.net` host ([Images](#images))
 
 ## Setup
 
@@ -42,7 +45,10 @@ Everything Noah configures, in order. Most of it is by hand, once.
 
    The pipelines also use the org-level secrets `AWS_ROLE_ARN_LAMBDA_APIGW_DDB_SQS`
    (Terraform) and `AWS_ROLE_ARN_S3` (artifact upload), which repos in the
-   `enpicie` org inherit.
+   `enpicie` org inherit. The role behind the first, `tf-apigw-ddb-lambda-sqs`
+   (in `aws-tf-iam-roles`), needs `EventBridgeFullAccess`, `S3FullAccess` and
+   `CloudFrontFullAccess` attached besides its Lambda, API Gateway, SQS,
+   DynamoDB, Secrets Manager and CloudWatch policies.
 2. **[config.env](./config.env)** is already filled in: the app name, region
    `us-east-2`, the artifact bucket and the public key
    (`DISCORD_PUBLIC_KEY_PROD`). All of it is public and safe to commit.
@@ -65,6 +71,8 @@ Everything Noah configures, in order. Most of it is by hand, once.
    pings it when you save, and the bot answers the ping.
 5. **The invite.** Invite the bot to the organizer server (OAuth2 → URL
    Generator → scopes `bot` + `applications.commands`) and try `/help`.
+   Give a site that reads the table the `images_base_url` Terraform output
+   (`https://<id>.cloudfront.net`): images set by hand are served from there.
 6. **Registering commands.** Every release registers every command
    automatically, after the deploy. To register by hand instead, run **Register
    Discord Bot Slash Commands** from the Actions tab
@@ -152,6 +160,9 @@ Error handling:
 | `/event-edit event` | Opens the event's form, filled in |
 | `/event-remove event` | Asks first, with Remove and Cancel buttons; any series or event |
 | `/help` | What each command does; answers anyone, with no role check, and changes nothing |
+| `/set-icon event image` | Replaces the icon with the uploaded file: square, PNG, JPEG or WebP, up to 2 MB |
+| `/set-banner event image` | Replaces the banner with the uploaded file: PNG, JPEG or WebP, up to 5 MB |
+| `/remove-icon event`, `/remove-banner event` | Asks first; removes an image set by hand. A start.gg event gets start.gg's back |
 
 `game` is Actress Again Current Code, Type Lumina or Both (stored as the list
 `games`); `region` is one of five. A record's name, game, region, kind and type
@@ -166,7 +177,7 @@ Every event whose link is a start.gg tournament or short link goes through one
 start.gg lookup on every save: the reply says "Saving…" and the
 [deferred worker](#deferred-work) edits it into the result. A standalone
 event's start.gg dates replace typed ones; every event gets the tournament's
-images (`icon_url`, `banner_url`). Replies show dates as Discord timestamps
+images (`icon_url`, `banner_url`) unless an organizer set that image by hand. Replies show dates as Discord timestamps
 (`<t:UNIX:f>`), which each reader's Discord writes in their own zone.
 
 Access, checked on every command, button and form:
@@ -243,6 +254,20 @@ If the job raises, the worker answers with the general error instead of
 re-raising. That stops SQS from re-running it. A message that still fails 3
 times (e.g. the Discord edit itself failed) moves to the `-dlq` queue, where
 you can inspect it.
+
+## Images
+
+`/set-icon` and `/set-banner` take a file upload (an ATTACHMENT option). The bot
+checks access and Discord's declared size and hands the file's Discord URL to
+the worker, which downloads it (capped while streaming), checks the real format
+and size with Pillow, stores it in the images bucket under
+`events/<event_id>/<icon|banner>-<random>.<ext>`, points the record at
+`https://<images host>/<that key>`, and deletes the image it replaced. An image
+on that host is hand-set; the start.gg lookup and the weekly refresh never touch
+one. Removing an event deletes its files. The bucket, the CloudFront
+distribution and the worker's `s3:PutObject` / `s3:DeleteObject` on `events/*`
+are [terraform/infra/images.tf](./terraform/infra/images.tf); every rule and
+reply is in the design doc, "Images" and "Setting and removing images".
 
 ## CI/CD
 
