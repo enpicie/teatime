@@ -178,8 +178,7 @@ table above.
   `current_start_at` / `current_end_at`: the dates of the edition its link leads to now, possibly
   past. `synced_at` (any record with a start.gg link) is when start.gg was last read; it changes
   daily, so a reader that rescans on any stream record rescans daily. A standalone record without
-  `start_at` has no dates yet. An
-  Online event never has `community_url`, and may have no start.gg link and no start.gg dates. A
+  `start_at` has no dates yet. An Online event never has `community_url`, and may have no start.gg link and no start.gg dates. A
   Major's or Regional's dates come only from start.gg.
 - All text is plain text: render it as text, never HTML. Ignore attributes not in the table,
   including the old `organizer_id`, `host_discord_id`, `host_name`.
@@ -264,7 +263,7 @@ tournament link, `start_at`/`end_at`/`icon_url`/`banner_url` from start.gg, opti
 four `kind`/`type` pairs, `games` (`["aacc"]`, `["lumina"]` or `["aacc", "lumina"]`), a known
 `region`, a `name` (1–80), `organizer_discord_id` (17–20 digits, equal to `owner_id` without its
 `d`), `organizer_name` (1–80), `created_at` and `updated_at` (UTC), and no empty attribute and no
-legacy one. In addition: a series has `frequency` and no dates; a standalone event has no
+legacy one. In addition: a series has `frequency` and no `start_at` / `end_at`; a standalone event has no
 `frequency`, and `start_at` and `end_at` together or neither, `end_at` on or after `start_at`; an
 Online event has `timezone` (one of 2.5's zones) and no `community_url`; no other record has
 `timezone`; only a series has `current_start_at` / `current_end_at`, together or neither, the end on
