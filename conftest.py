@@ -17,3 +17,7 @@ os.environ["AWS_SHARED_CREDENTIALS_FILE"] = os.devnull
 os.environ["AWS_EC2_METADATA_DISABLED"] = "true"
 os.environ.pop("AWS_PROFILE", None)
 os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
+# What Terraform sets on the Lambdas for hand-set images (terraform/infra/images.tf):
+# read at import by src/constants.py and the worker's worker_constants.py.
+os.environ.setdefault("IMAGES_HOST", "d111111abcdef8.cloudfront.net")
+os.environ.setdefault("IMAGES_BUCKET", "teatime-images-test")

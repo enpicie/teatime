@@ -9,6 +9,10 @@ BOT_PUBLIC_KEY = os.environ.get("PUBLIC_KEY")
 DYNAMODB_TABLE_NAME = os.environ.get("DYNAMODB_TABLE_NAME")
 SQS_DEFERRED_WORKER_QUEUE_URL = os.environ.get("DEFERRED_WORKER_QUEUE_URL")
 # Who may use the bot is the config item in the table (utils/permissions_helper.py).
+# The domain hand-set images are served from (terraform/infra/images.tf): an
+# image on it was set by hand; one on images.start.gg came from start.gg.
+# MIRROR: jobs/deferred_worker/worker_constants.py IMAGES_HOST — keep in sync.
+IMAGES_HOST = os.environ.get("IMAGES_HOST")
 
 ########################################
 # Discord Data Constants              #

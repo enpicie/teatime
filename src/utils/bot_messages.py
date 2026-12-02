@@ -40,6 +40,23 @@ USE_SERIES_EDIT = "That's an online series, so I changed nothing. Edit it with `
 USE_EVENT_EDIT = "That's an event, not a series, so I changed nothing. Edit it with `/event-edit`."
 FORM_OUT_OF_DATE = "That event changed while the form was open, so I saved nothing. Run the command again."
 
+# Images (docs/events-design.md, "Images"). MIRROR: jobs/deferred_worker/worker_messages.py
+# IMAGE_TOO_LARGE, ATTACHMENT_NOT_DISCORD, IMAGES_NOT_SET_UP — keep in sync.
+IMAGE_SAVING = "Saving… checking the image."
+IMAGE_DISPATCH_FAILED = "I couldn't start saving the image, so I changed nothing. Try again."
+IMAGES_NOT_SET_UP = "Images aren't set up yet. Ask an admin."
+ATTACHMENT_MISSING = "I couldn't find the file, so I changed nothing. Attach an image to the `image` option."
+ATTACHMENT_NOT_DISCORD = "That file didn't come from Discord, so I can't use it."
+IMAGE_TOO_LARGE = "That file is larger than {limit}."
+IMAGE_NONE = "{name} has no {slot}, so there's nothing to remove."
+IMAGE_FROM_STARTGG = (
+    "{name}'s {slot} comes from start.gg, so there's nothing of yours to remove. "
+    "To use a different one, use `/set-{slot}`."
+)
+REMOVE_IMAGE_QUESTION = "Remove the {slot} of {name}?"
+REMOVING_IMAGE = "Removing…"
+REMOVE_IMAGE_DISPATCH_FAILED = "I couldn't start the removal, so nothing was removed. Try again."
+
 # Dates (docs/events-design.md, "Dates and time zones").
 NO_STARTGG_DATES = (
     "No dates: the event link isn't a start.gg tournament, so I can't get its dates. "

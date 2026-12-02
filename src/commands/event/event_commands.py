@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 import commands.event.event_helper as event_helper
+import commands.image.image_helper as image_helper
 import constants
 import database.dynamodb_utils as db_helper
 import database.models.event as event_model
@@ -40,7 +41,7 @@ def _timestamp() -> str:
 def _caller_owner_id(event: DiscordEvent) -> str:
     return db_helper.build_discord_owner_id(event.get_user_id())
 
-def _get_modifiable_event_or_fail(config: BotConfig, event: DiscordEvent, owner_id: Optional[str],
+def get_modifiable_event_or_fail(config: BotConfig, event: DiscordEvent, owner_id: Optional[str],
                                   event_id: Optional[str], aws_services: AWSServices) -> Event | ResponseMessage:
     """Layers 2 and 3, checked on every edit, remove, button and submit: the
     event must exist and be the caller's, unless the caller is an admin.
@@ -50,13 +51,13 @@ def _get_modifiable_event_or_fail(config: BotConfig, event: DiscordEvent, owner_
         return ResponseMessage(content=bot_messages.EVENT_NOT_FOUND)
     return db_helper.get_event_or_fail(ref[0], ref[1], aws_services.dynamodb_table)
 
-def _get_picked_event_or_fail(config: BotConfig, event: DiscordEvent, option: str,
+def get_picked_event_or_fail(config: BotConfig, event: DiscordEvent, option: str,
                               aws_services: AWSServices) -> Event | ResponseMessage:
     """The record named by a pick-list option ("<owner_id>|<event_id>")."""
     picked = (event.get_command_input_value(option) or "").split(constants.CUSTOM_ID_SEPARATOR)
     if len(picked) != 2:
         return ResponseMessage(content=bot_messages.EVENT_NOT_FOUND)
-    return _get_modifiable_event_or_fail(config, event, picked[0], picked[1], aws_services)
+    return get_modifiable_event_or_fail(config, event, picked[0], picked[1], aws_services)
 
 def _edit_form(saved: Event) -> ModalResponse | ResponseMessage:
     """The pre-filled form for a stored record, by its kind. A record that
@@ -73,15 +74,9 @@ def _saved_reply(saved: Event, notes: list) -> ResponseMessage:
         components=event_helper.edit_details_buttons(saved),
     )
 
-def _reply_after_save(event: DiscordEvent, aws_services: AWSServices, saved: Event, notes: list) -> ResponseMessage:
-    """Reply now, or hand the start.gg lookup (a standalone event's dates and
-    images, a series' images) to the deferred worker and reply "Saving…" for
-    it to edit."""
-    if not event_helper.has_startgg_link(saved.event_url):
-        if saved.kind == event_model.STANDALONE and saved.event_type != event_model.ONLINE:
-            notes = [bot_messages.NO_STARTGG_DATES, *notes]
-        return _saved_reply(saved, notes)
-    details = {
+def startgg_details(saved: Event) -> dict:
+    """What the deferred worker needs to run the start.gg lookup on a record."""
+    return {
         "owner_id": saved.owner_id,
         "event_id": saved.event_id,
         # The worker writes only to an event still of this kind and type:
@@ -94,6 +89,20 @@ def _reply_after_save(event: DiscordEvent, aws_services: AWSServices, saved: Eve
         "slug": event_helper.startgg_slug(saved.event_url),
         # Set when the link is a short link: the worker finds the slug first.
         "short_name": event_helper.startgg_short_name(saved.event_url),
+        # Images set by hand, which the lookup never touches.
+        "hand_set": image_helper.hand_set_fields(saved),
+    }
+
+def _reply_after_save(event: DiscordEvent, aws_services: AWSServices, saved: Event, notes: list) -> ResponseMessage:
+    """Reply now, or hand the start.gg lookup (a standalone event's dates and
+    images, a series' images) to the deferred worker and reply "Saving…" for
+    it to edit."""
+    if not event_helper.has_startgg_link(saved.event_url):
+        if saved.kind == event_model.STANDALONE and saved.event_type != event_model.ONLINE:
+            notes = [bot_messages.NO_STARTGG_DATES, *notes]
+        return _saved_reply(saved, notes)
+    details = {
+        **startgg_details(saved),
         "head": event_helper.saved_head(saved),
         "tail": event_helper.saved_tail(notes),
         "components": event_helper.edit_details_buttons(saved),
@@ -143,7 +152,7 @@ def _edit(event: DiscordEvent, aws_services: AWSServices, option: str, kind: str
     config = permissions_helper.verify_organizer_or_fail(event, aws_services.dynamodb_table)
     if isinstance(config, ResponseMessage):
         return config
-    saved = _get_picked_event_or_fail(config, event, option, aws_services)
+    saved = get_picked_event_or_fail(config, event, option, aws_services)
     if isinstance(saved, ResponseMessage):
         return saved
     if event_helper.is_complete(saved) and saved.kind != kind:
@@ -165,7 +174,7 @@ def remove(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage:
     config = permissions_helper.verify_organizer_or_fail(event, aws_services.dynamodb_table)
     if isinstance(config, ResponseMessage):
         return config
-    saved = _get_picked_event_or_fail(config, event, "event", aws_services)
+    saved = get_picked_event_or_fail(config, event, "event", aws_services)
     if isinstance(saved, ResponseMessage):
         return saved
     return ResponseMessage(content=f"Remove {saved.name}?", components=event_helper.remove_buttons(saved))
@@ -227,7 +236,7 @@ def _save_edit(config: BotConfig, event: DiscordEvent, aws_services: AWSServices
     """Saves an edit form. The record must still be complete and still of
     the kind and type the form was opened for. The organizer's id never
     changes; their name is refreshed when the owner saves ("Fields")."""
-    saved = _get_modifiable_event_or_fail(config, event, owner_id, event_id, aws_services)
+    saved = get_modifiable_event_or_fail(config, event, owner_id, event_id, aws_services)
     if isinstance(saved, ResponseMessage):
         return saved
     if not event_helper.is_complete(saved):
@@ -237,8 +246,12 @@ def _save_edit(config: BotConfig, event: DiscordEvent, aws_services: AWSServices
     previous_link = saved.event_url
     notes = _apply_form(saved, event.get_modal_values())
     if saved.event_url != previous_link:
-        # What start.gg said about the old link is gone with it.
-        saved.icon_url = saved.banner_url = saved.synced_at = None
+        # What start.gg said about the old link is gone with it; images set by hand stay.
+        if not image_helper.is_hand_set(saved.icon_url):
+            saved.icon_url = None
+        if not image_helper.is_hand_set(saved.banner_url):
+            saved.banner_url = None
+        saved.synced_at = None
         saved.current_dates = None
         # A major's or regional's dates are its old tournament's until the lookup.
         if saved.kind == event_model.STANDALONE and saved.event_type != event_model.ONLINE:
@@ -279,7 +292,7 @@ def open_edit_details(event: DiscordEvent, aws_services: AWSServices) -> Respons
     if isinstance(config, ResponseMessage):
         return config
     owner_id, event_id = event_helper.split_custom_id(event.get_custom_id(), 2)
-    saved = _get_modifiable_event_or_fail(config, event, owner_id, event_id, aws_services)
+    saved = get_modifiable_event_or_fail(config, event, owner_id, event_id, aws_services)
     if isinstance(saved, ResponseMessage):
         return saved
     return _edit_form(saved)
@@ -297,7 +310,20 @@ def confirm_remove(event: DiscordEvent, aws_services: AWSServices) -> ResponseMe
     if removed is None:
         return ResponseMessage(content=bot_messages.EVENT_NOT_FOUND).as_update()
     print(f"[event] Removed org={removed.owner_id} event={removed.event_id}")
+    _clean_up_images(event, aws_services, removed)
     return ResponseMessage(content=f"Removed {removed.name}.").as_update()
+
+def _clean_up_images(event: DiscordEvent, aws_services: AWSServices, removed: Event) -> None:
+    """Hands the deletion of a removed record's stored images to the worker.
+    Never fails the removal: a failure only logs, leaving orphan files."""
+    keys = image_helper.stored_keys(removed)
+    if not keys:
+        return
+    try:
+        deferred_dispatch.dispatch(image_helper.IMAGE_CLEANUP_JOB, event, aws_services,
+                                   {"owner_id": removed.owner_id, "event_id": removed.event_id, "keys": keys})
+    except Exception as e:
+        print(f"[event] image cleanup not queued event={removed.event_id} files={len(keys)}: {type(e).__name__}")
 
 def cancel_remove(event: DiscordEvent, aws_services: AWSServices) -> ResponseMessage:
     """The Cancel button: changes nothing and clears the buttons."""

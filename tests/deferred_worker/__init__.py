@@ -14,6 +14,8 @@ import sys
 os.environ["REGION"] = "us-east-1"
 os.environ["STARTGG_SECRET_NAME"] = "test-startgg-secret"
 os.environ["DYNAMODB_TABLE_NAME"] = "test-table"
+os.environ["IMAGES_HOST"] = "d111111abcdef8.cloudfront.net"
+os.environ["IMAGES_BUCKET"] = "teatime-images-test"
 
 _WORKER_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "jobs", "deferred_worker"))
 if _WORKER_DIR not in sys.path:

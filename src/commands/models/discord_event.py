@@ -45,6 +45,14 @@ class DiscordEvent:
         input = next((input for input in inputs if input.name == input_name), None)
         return input.value if input else None
 
+    def get_resolved_attachment(self, option: str) -> dict | None:
+        """The attachment object an ATTACHMENT option names: the option's value
+        is the attachment's id, and the object is in data.resolved.attachments."""
+        attachment_id = self.get_command_input_value(option)
+        attachments = self.event_body.get("data", {}).get("resolved", {}).get("attachments", {})
+        attachment = attachments.get(attachment_id) if isinstance(attachments, dict) and attachment_id else None
+        return attachment if isinstance(attachment, dict) else None
+
     def get_server_id(self) -> str | None:
         return self.event_body.get("guild_id")
 

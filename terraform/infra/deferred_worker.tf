@@ -78,6 +78,8 @@ resource "aws_lambda_function" "deferred_worker" {
       REGION                        = var.aws_region
       DYNAMODB_TABLE_NAME           = aws_dynamodb_table.bot_table.name
       STARTGG_SECRET_NAME           = aws_secretsmanager_secret.startgg_api_token.name
+      IMAGES_HOST                   = aws_cloudfront_distribution.images.domain_name
+      IMAGES_BUCKET                 = aws_s3_bucket.images.bucket
     }
   }
 

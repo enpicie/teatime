@@ -57,3 +57,6 @@ EDIT_EVENT_PARAM = _param("event", "The event; pick it from the list as you type
 # /event-remove: every record, including one that can't be edited, so none is stranded.
 REMOVE_EVENT_PARAM = _param("event", "The series or event; pick it from the list as you type its name",
                             lambda e: True)
+# /set-icon, /set-banner, /remove-icon, /remove-banner: every record that can be edited.
+IMAGE_EVENT_PARAM = _param("event", "The series or event; pick it from the list as you type its name",
+                           lambda e: event_helper.is_complete(e))

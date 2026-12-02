@@ -22,3 +22,25 @@ STARTGG_NOT_FOUND = "start.gg has no tournament at that link"
 STARTGG_NOT_A_TOURNAMENT = "that start.gg link doesn't lead to a tournament"
 STARTGG_NO_DATES = "the tournament on start.gg has no dates yet"
 STARTGG_NOT_SET_UP = "the start.gg token isn't set up yet (ask Noah)"
+
+# Hand-set images (event_images.py). MIRROR: src/utils/bot_messages.py IMAGE_TOO_LARGE,
+# ATTACHMENT_NOT_DISCORD, IMAGES_NOT_SET_UP — keep in sync.
+IMAGE_SAVED = "Saved the {slot} of {name}: {url}"
+IMAGE_TOO_LARGE = "That file is larger than {limit}."
+ATTACHMENT_NOT_DISCORD = "That file didn't come from Discord, so I can't use it."
+IMAGES_NOT_SET_UP = "Images aren't set up yet. Ask an admin."
+IMAGE_FORMAT = "I can only use PNG, JPEG or WebP images."
+IMAGE_DAMAGED = "I couldn't read that image; the file looks damaged or cut short."
+IMAGE_TOO_MANY_PIXELS = "That image is too large: at most {side} pixels on each side."
+IMAGE_NOT_SQUARE = "Icons must be square; yours is {width}×{height}."
+DOWNLOAD_FAILED = "I couldn't download that file from Discord. Try again."
+IMAGE_STORE_FAILED = "I couldn't store that image. Try again in a moment."
+IMAGE_EVENT_GONE = "That event was removed while the image was saving, so I kept nothing."
+IMAGE_REMOVED = "Removed the {slot} of {name}."
+IMAGE_REMOVED_STARTGG_BACK = "Removed the {slot} of {name}. start.gg's {slot} is back."
+IMAGE_REMOVED_STARTGG_NONE = "Removed the {slot} of {name}. Its tournament on start.gg has no {slot}."
+IMAGE_REMOVED_STARTGG_FAILED = (
+    "Removed the {slot} of {name}. I couldn't get start.gg's {slot}: {reason}. "
+    "The weekly refresh will try again."
+)
+IMAGE_REMOVE_CHANGED = "That {slot} or its event changed before I could remove it, so nothing was removed."

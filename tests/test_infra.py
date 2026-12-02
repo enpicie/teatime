@@ -125,10 +125,11 @@ class TestAccessConfigIsNotDeployed(unittest.TestCase):
     def read(self, *parts):
         return self.ROOT.joinpath(*parts).read_text(encoding="utf-8")
 
-    def test_the_bot_lambda_environment_is_exactly_the_four_it_needs(self):
+    def test_the_bot_lambda_environment_is_exactly_what_it_needs(self):
         bot = _block(self.read("terraform", "infra", "main.tf"), 'resource "aws_lambda_function" "bot_lambda"')
         names = re.findall(r"^\s*([A-Z0-9_]+)\s*=", _block(_block(bot, "environment"), "variables"), re.M)
-        self.assertEqual(names, ["REGION", "PUBLIC_KEY", "DYNAMODB_TABLE_NAME", "DEFERRED_WORKER_QUEUE_URL"])
+        self.assertEqual(names, ["REGION", "PUBLIC_KEY", "DYNAMODB_TABLE_NAME", "DEFERRED_WORKER_QUEUE_URL",
+                                 "IMAGES_HOST"])
 
     def test_no_terraform_variable_for_it(self):
         for tf in sorted(INFRA.glob("*.tf")):
@@ -185,6 +186,107 @@ class TestAccessConfigIsNotDeployed(unittest.TestCase):
             for name in self.ENV_NAMES + tuple(f"TF_VAR_{v}" for v in self.VARS):
                 with self.subTest(path=path, name=name):
                     self.assertNotIn(name, text)
+
+
+class TestImages(unittest.TestCase):
+    """terraform/infra/images.tf: a private bucket, read only through CloudFront
+    (OAC), written only by the deferred worker under events/."""
+    def setUp(self):
+        self.images = (INFRA / "images.tf").read_text(encoding="utf-8")
+
+    def block(self, header):
+        return _block(self.images, header)
+
+    def test_the_bucket_is_private_kept_and_uniquely_named(self):
+        bucket = self.block('resource "aws_s3_bucket" "images"')
+        self.assertRegex(bucket, r'bucket\s*=\s*"\$\{var\.app_name\}-images-\$\{var\.deployment_env\}-'
+                                 r'\$\{data\.aws_caller_identity\.current\.account_id\}"')
+        self.assertRegex(_block(bucket, "lifecycle"), r"prevent_destroy\s*=\s*true")
+        block = self.block('resource "aws_s3_bucket_public_access_block" "images"')
+        for setting in ("block_public_acls", "block_public_policy", "ignore_public_acls", "restrict_public_buckets"):
+            with self.subTest(setting=setting):
+                self.assertRegex(block, rf"{setting}\s*=\s*true")
+        self.assertRegex(self.block('resource "aws_s3_bucket_ownership_controls" "images"'),
+                         r'object_ownership\s*=\s*"BucketOwnerEnforced"')
+        for absent in ("aws_s3_bucket_website_configuration", "aws_s3_bucket_versioning", "aws_s3_bucket_acl",
+                       "aws_s3_bucket_cors_configuration"):
+            self.assertNotIn(absent, self.images)
+
+    def test_only_the_distribution_reads_the_bucket(self):
+        policy = self.block('resource "aws_s3_bucket_policy" "images"')
+        self.assertRegex(policy, r'Principal\s*=\s*\{\s*Service\s*=\s*"cloudfront\.amazonaws\.com"\s*\}')
+        self.assertEqual(re.findall(r'"(s3:[A-Za-z*]+)"', policy), ["s3:GetObject"])
+        self.assertRegex(policy, r'"AWS:SourceArn"\s*=\s*aws_cloudfront_distribution\.images\.arn')
+        self.assertRegex(policy, r'Resource\s*=\s*"\$\{aws_s3_bucket\.images\.arn\}/\*"')
+        oac = self.block('resource "aws_cloudfront_origin_access_control" "images"')
+        self.assertRegex(oac, r'origin_access_control_origin_type\s*=\s*"s3"')
+        self.assertRegex(oac, r'signing_behavior\s*=\s*"always"')
+        self.assertRegex(oac, r'signing_protocol\s*=\s*"sigv4"')
+
+    def test_the_distribution(self):
+        distribution = self.block('resource "aws_cloudfront_distribution" "images"')
+        origin = _block(distribution, "origin {")
+        self.assertRegex(origin, r"origin_access_control_id\s*=\s*aws_cloudfront_origin_access_control\.images\.id")
+        self.assertRegex(origin, r"domain_name\s*=\s*aws_s3_bucket\.images\.bucket_regional_domain_name")
+        behavior = _block(distribution, "default_cache_behavior")
+        self.assertRegex(behavior, r'viewer_protocol_policy\s*=\s*"redirect-to-https"')
+        self.assertRegex(behavior, r'allowed_methods\s*=\s*\["GET", "HEAD"\]')
+        self.assertRegex(behavior, r"cache_policy_id\s*=\s*data\.aws_cloudfront_cache_policy\.caching_optimized\.id")
+        self.assertRegex(behavior, r"response_headers_policy_id\s*=\s*aws_cloudfront_response_headers_policy\.images\.id")
+        self.assertRegex(self.block('data "aws_cloudfront_cache_policy" "caching_optimized"'),
+                         r'name\s*=\s*"Managed-CachingOptimized"')
+        self.assertRegex(_block(distribution, "viewer_certificate"), r"cloudfront_default_certificate\s*=\s*true")
+        self.assertRegex(distribution, r'price_class\s*=\s*"PriceClass_100"')
+        self.assertRegex(_block(distribution, "lifecycle"), r"prevent_destroy\s*=\s*true")
+
+    def test_the_response_headers(self):
+        headers = self.block('resource "aws_cloudfront_response_headers_policy" "images"')
+        cors = _block(headers, "cors_config")
+        self.assertRegex(_block(cors, "access_control_allow_origins"), r'items\s*=\s*\["\*"\]')
+        self.assertRegex(_block(cors, "access_control_allow_methods"), r'items\s*=\s*\["GET", "HEAD"\]')
+        self.assertRegex(cors, r"access_control_allow_credentials\s*=\s*false")
+        self.assertRegex(_block(_block(headers, "security_headers_config"), "content_type_options"),
+                         r"override\s*=\s*true")
+
+    def test_the_worker_may_only_put_and_delete_under_events(self):
+        policy = self.block('resource "aws_iam_role_policy" "deferred_worker_images_policy"')
+        self.assertRegex(policy, r"role\s*=\s*aws_iam_role\.deferred_worker_role\.id")
+        self.assertEqual(sorted(re.findall(r'"(s3:[A-Za-z*]+)"', policy)), ["s3:DeleteObject", "s3:PutObject"])
+        self.assertEqual(re.findall(r"Resource\s*=\s*(.+)", policy), ['"${aws_s3_bucket.images.arn}/events/*"'])
+
+    def test_no_other_role_gets_s3(self):
+        # The bot's role and the refresh's role: no s3 action in any policy but the worker's images policy.
+        for tf in sorted(INFRA.glob("*.tf")):
+            text = tf.read_text(encoding="utf-8")
+            for header in re.findall(r'resource "aws_iam_role_policy" "[a-z_]+"', text):
+                if "deferred_worker_images_policy" in header:
+                    continue
+                with self.subTest(policy=header):
+                    policy = _block(text, header)
+                    self.assertNotIn("aws_s3_bucket.images", policy)
+                    self.assertNotRegex(policy, r'"s3:')
+
+    def test_the_host_reaches_all_three_lambdas_and_the_bucket_only_the_worker(self):
+        lambdas = {
+            "bot": ("main.tf", 'resource "aws_lambda_function" "bot_lambda"'),
+            "worker": ("deferred_worker.tf", 'resource "aws_lambda_function" "deferred_worker"'),
+            "refresh": ("startgg_refresh.tf", 'resource "aws_lambda_function" "startgg_refresh"'),
+        }
+        for name, (file, header) in lambdas.items():
+            with self.subTest(lambda_=name):
+                function = _block((INFRA / file).read_text(encoding="utf-8"), header)
+                variables = _block(_block(function, "environment"), "variables")
+                self.assertRegex(variables, r"IMAGES_HOST\s*=\s*aws_cloudfront_distribution\.images\.domain_name")
+                if name == "worker":
+                    self.assertRegex(variables, r"IMAGES_BUCKET\s*=\s*aws_s3_bucket\.images\.bucket")
+                else:
+                    self.assertNotIn("IMAGES_BUCKET", variables)
+
+    def test_outputs_give_a_reader_the_images_base_url(self):
+        outputs = (INFRA / "outputs.tf").read_text(encoding="utf-8")
+        self.assertRegex(_block(outputs, 'output "images_base_url"'),
+                         r'value\s*=\s*"https://\$\{aws_cloudfront_distribution\.images\.domain_name\}"')
+        self.assertRegex(_block(outputs, 'output "images_bucket_name"'), r"value\s*=\s*aws_s3_bucket\.images\.bucket")
 
 
 if __name__ == "__main__":

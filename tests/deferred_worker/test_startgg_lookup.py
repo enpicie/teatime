@@ -862,7 +862,7 @@ def bare_names(expression: str) -> set:
     """The attribute names an expression uses without a placeholder."""
     import re
     words = re.findall(r"(?<![#:\w])([A-Za-z_][A-Za-z0-9_]*)", expression)
-    keywords = {"SET", "REMOVE", "AND", "OR", "NOT", "attribute_exists", "attribute_not_exists"}
+    keywords = {"SET", "REMOVE", "AND", "OR", "NOT", "attribute_exists", "attribute_not_exists", "begins_with"}
     return {w for w in words if w not in keywords}
 
 

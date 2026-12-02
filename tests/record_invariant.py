@@ -5,6 +5,7 @@ import re
 import unittest
 
 import commands.event.event_helper as event_helper
+import commands.image.image_helper as image_helper
 
 UTC_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 LEGACY_FIELDS = ("organizer_id", "host_discord_id", "host_name")
@@ -30,9 +31,10 @@ def assert_clean(test: unittest.TestCase, item: dict):
     for key in ("event_url", "community_url"):
         if key in item:
             test.assertEqual(event_helper.check_link(item[key]), (item[key], None))
+    # The image rule: images.start.gg, or Teatime's image host under /events/<event_id>/.
     for key in ("icon_url", "banner_url"):
         if key in item:
-            test.assertTrue(item[key].startswith("https://images.start.gg/"), item[key])
+            test.assertTrue(image_helper.check_image_url(item[key], item["event_id"]), item[key])
     if pair[0] == "series":
         test.assertTrue(item["frequency"])
         test.assertNotIn("start_at", item)

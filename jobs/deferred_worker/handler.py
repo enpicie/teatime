@@ -5,6 +5,7 @@ import time
 import worker_aws_client as aws_client
 import worker_messages
 import discord_followup
+import event_images
 import startgg_lookup
 
 logger = logging.getLogger()
@@ -13,9 +14,14 @@ logger.setLevel(logging.INFO)
 # Every job whose work cannot finish inside Discord's 3-second interaction
 # deadline. The bot Lambda answers with a placeholder and enqueues here
 # (src/utils/deferred_dispatch.py); the key is the command_name it dispatched.
-# MIRROR: src/commands/event/event_commands.py STARTGG_LOOKUP_JOB — keep in sync.
+# MIRROR: src/commands/event/event_commands.py STARTGG_LOOKUP_JOB and
+# src/commands/image/image_helper.py IMAGE_SET_JOB, IMAGE_REMOVE_JOB,
+# IMAGE_CLEANUP_JOB — keep in sync.
 _COMMAND_HANDLERS = {
     "startgg-lookup": startgg_lookup.handle_startgg_lookup,
+    "image-set": event_images.handle_image_set,
+    "image-remove": event_images.handle_image_remove,
+    "image-cleanup": event_images.handle_image_cleanup,
 }
 
 
@@ -43,6 +49,10 @@ def _process_record(payload: dict) -> None:
         logger.exception(f"[deferred_worker] unhandled error in {command_name!r}: {type(e).__name__}: {e}")
         result = {"content": worker_messages.GENERAL_ERROR}
 
+    if result is None:
+        # A job with nothing to say (image-cleanup): the reply stays as it is.
+        logger.info(f"[deferred_worker] {command_name!r} done, no reply")
+        return
     discord_followup.edit_original(application_id, interaction_token, **result)
 
 

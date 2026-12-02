@@ -27,3 +27,13 @@ output "deferred_worker_dlq_url" {
   description = "URL of the deferred worker's dead-letter queue"
   value       = aws_sqs_queue.deferred_worker_dlq.url
 }
+
+output "images_bucket_name" {
+  description = "The private bucket hand-set event images are stored in"
+  value       = aws_s3_bucket.images.bucket
+}
+
+output "images_base_url" {
+  description = "Where hand-set event images are served from: a reader allows this host alongside images.start.gg"
+  value       = "https://${aws_cloudfront_distribution.images.domain_name}"
+}

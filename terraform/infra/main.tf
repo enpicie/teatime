@@ -51,6 +51,7 @@ resource "aws_lambda_function" "bot_lambda" {
       PUBLIC_KEY                    = var.discord_public_key
       DYNAMODB_TABLE_NAME           = aws_dynamodb_table.bot_table.name
       DEFERRED_WORKER_QUEUE_URL     = aws_sqs_queue.deferred_worker.url
+      IMAGES_HOST                   = aws_cloudfront_distribution.images.domain_name
     }
   }
 

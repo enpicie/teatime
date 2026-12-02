@@ -4,7 +4,10 @@ the result.
 
 refresh_event finds the tournament a record's link leads to and writes, in one
 guarded update, what the record takes from it:
-- every record: the tournament's images, and `synced_at`;
+- every record: the tournament's images, and `synced_at`. An image set by hand
+  (on Teatime's own image host) is never written or removed: the lookup manages
+  an image only while it is absent or on images.start.gg, and the update is
+  conditioned on that;
 - an online record (a series or an Online event): `current_dates`, a map with one
   entry per game in its `games`, each that game's next start at the tournament
   and the tournament's end (current_dates_map);
@@ -27,6 +30,7 @@ from typing import Optional
 
 from botocore.exceptions import ClientError
 
+import worker_constants as constants
 import worker_messages
 import worker_startgg_api as startgg_api
 from worker_aws_services import AWSServices
@@ -79,6 +83,10 @@ GAME_LABELS = {"aacc": "AACC", "lumina": "Type Lumina"}
 # MIRROR: src/database/models/event.py Event.Keys — keep in sync.
 CURRENT_DATES = "current_dates"   # always named through a placeholder (update_expression)
 SYNCED_AT = "synced_at"
+# MIRROR: src/database/models/event.py Event.Keys ICON_URL, BANNER_URL — keep in sync.
+IMAGE_FIELDS = ("icon_url", "banner_url")
+# An image the lookup may replace or remove starts with this.
+STARTGG_IMAGE_PREFIX = f"https://{startgg_api.IMAGE_HOST}/"
 # 1.2.0 stored a series' current dates as these; the write that sets `current_dates`
 # removes them. Once no record has them, this removes nothing.
 LEGACY_FIELDS = ("current_start_at", "current_end_at")
@@ -98,6 +106,19 @@ class Refresh:
     reason: Optional[str] = None
     changed: bool = False
     values: Optional[dict] = None
+
+
+def is_hand_set(url) -> bool:
+    """MIRROR: src/commands/image/image_helper.py is_hand_set — keep in sync.
+    Whether an image URL is on Teatime's own image host (set by hand)."""
+    if not isinstance(url, str) or not constants.IMAGES_HOST:
+        return False
+    return url.startswith(f"https://{constants.IMAGES_HOST}/")
+
+
+def hand_set_fields(item: dict) -> list:
+    """The image attributes of a stored record that were set by hand."""
+    return [field for field in IMAGE_FIELDS if is_hand_set(item.get(field))]
 
 
 def _now() -> str:
@@ -193,11 +214,16 @@ def update_expression(values: dict) -> tuple[str, dict, dict]:
 
 
 def refresh_event(table, owner_id: str, event_id: str, kind: str, event_type: Optional[str], games,
-                  event_url: str, slug: Optional[str], short_name: Optional[str]) -> Refresh:
+                  event_url: str, slug: Optional[str], short_name: Optional[str], hand_set=()) -> Refresh:
     """Reads the tournament `event_url` leads to and writes what the record
     takes from it, only if the record still exists with this link, kind and
     type. A standalone event that would get no start is a failed lookup; an
-    online record that would get no `current_dates` has it removed."""
+    online record that would get no `current_dates` has it removed.
+
+    `hand_set` names the image attributes the caller saw set by hand: those are
+    left out of the write. Each image written is guarded too (absent, or on
+    images.start.gg), so an image set by hand since the caller looked fails the
+    write (CHANGED) instead of being replaced."""
     try:
         tournament = startgg_api.find_tournament(slug, short_name)
         values = record_values(tournament, kind, event_type, games, _now())
@@ -207,18 +233,27 @@ def refresh_event(table, owner_id: str, event_id: str, kind: str, event_type: Op
         logger.info(f"[startgg_lookup] lookup failed event={event_id}: {e}")
         return Refresh(FAILED, reason=str(e))
 
-    values.update({"icon_url": tournament.icon_url, "banner_url": tournament.banner_url})
+    images = {"icon_url": tournament.icon_url, "banner_url": tournament.banner_url}
+    managed = [field for field in IMAGE_FIELDS if field not in hand_set]
+    values.update({field: images[field] for field in managed})
     # A short link on a standalone event becomes the tournament's own link.
     if kind == STANDALONE and not slug:
         values["event_url"] = startgg_api.STARTGG_TOURNAMENT_URL.format(slug=tournament.slug)
     expression, names, expression_values = update_expression(values)
+    condition = "attribute_exists(PK) AND #url = :url AND #kind = :kind AND #type = :type"
+    guard_values = {}
+    for name, attribute in names.items():
+        if attribute in managed:
+            condition += f" AND (attribute_not_exists({name}) OR begins_with({name}, :sgg))"
+            guard_values[":sgg"] = STARTGG_IMAGE_PREFIX
     try:
         response = table.update_item(
             Key={"PK": PK_ORG_PREFIX + owner_id, "SK": SK_EVENT_PREFIX + event_id},
             UpdateExpression=expression,
-            ConditionExpression="attribute_exists(PK) AND #url = :url AND #kind = :kind AND #type = :type",
+            ConditionExpression=condition,
             ExpressionAttributeNames={**names, "#url": "event_url", "#kind": "kind", "#type": "type"},
-            ExpressionAttributeValues={**expression_values, ":url": event_url, ":kind": kind, ":type": event_type},
+            ExpressionAttributeValues={**expression_values, **guard_values, ":url": event_url, ":kind": kind,
+                                       ":type": event_type},
             ReturnValues="ALL_OLD",
         )
     except ClientError as e:
@@ -271,7 +306,7 @@ def handle_startgg_lookup(details: dict, aws_services: AWSServices) -> dict:
     dated = details["kind"] == STANDALONE
     result = refresh_event(aws_services.dynamodb_table, details["owner_id"], details["event_id"], details["kind"],
                            details.get("event_type"), details.get("games"), details["event_url"],
-                           details.get("slug"), details.get("short_name"))
+                           details.get("slug"), details.get("short_name"), details.get("hand_set") or ())
     if result.status == FAILED:
         return _failed_lookup_reply(details, dated, result.reason)
     if result.status == CHANGED:

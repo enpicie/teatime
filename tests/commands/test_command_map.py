@@ -71,10 +71,10 @@ class TestCommandMap(unittest.TestCase):
                 self.assertNotIn(constants.CUSTOM_ID_SEPARATOR, prefix)
 
     def test_the_commands_are_the_approved_set(self):
-        # Noah, 2026-12-02. /event-list is gone.
         self.assertEqual(
             set(command_map.command_map),
-            {"series-add", "series-edit", "event-add", "event-edit", "event-remove", "help"},
+            {"series-add", "series-edit", "event-add", "event-edit", "event-remove", "help",
+             "set-icon", "set-banner", "remove-icon", "remove-banner"},
         )
 
     def test_each_commands_options_and_choices(self):
@@ -100,6 +100,28 @@ class TestCommandMap(unittest.TestCase):
         add = {o["name"]: o for o in options("event-add")}
         self.assertEqual([c["name"] for c in add["type"]["choices"]], ["Online", "Major", "Regional"])
         self.assertEqual([c["name"] for c in add["game"]["choices"]], ["Actress Again Current Code", "Type Lumina", "Both"])
+
+    def test_the_image_commands_exactly_as_registered(self):
+        event = {"name": "event", "description": "The series or event; pick it from the list as you type its name",
+                 "type": 3, "required": True, "autocomplete": True}
+        def image(description):
+            return {"name": "image", "description": description, "type": 11, "required": True,
+                    "file_types": [".png", ".jpg", ".jpeg", ".webp"]}
+        expected = {
+            "set-icon": ("Set an event's icon: a square PNG, JPEG or WebP image, up to 2 MB",
+                         [event, image("A square PNG, JPEG or WebP image, up to 2 MB")]),
+            "set-banner": ("Set an event's banner: a PNG, JPEG or WebP image, up to 5 MB",
+                           [event, image("A PNG, JPEG or WebP image, up to 5 MB")]),
+            "remove-icon": ("Remove an icon you set (asks first); a start.gg event gets start.gg's back", [event]),
+            "remove-banner": ("Remove a banner you set (asks first); a start.gg event gets start.gg's back", [event]),
+        }
+        for name, (description, params) in expected.items():
+            with self.subTest(command=name):
+                entry = command_map.command_map[name]
+                self.assertEqual(entry["description"], description)
+                self.assertEqual([p.to_dict() for p in entry["params"]], params)
+        # An attachment option never carries `autocomplete`; at most 10 file types.
+        self.assertLessEqual(len(image("")["file_types"]), 10)
 
     def test_no_command_takes_an_organizer_or_time_zone(self):
         for name, entry in command_map.command_map.items():
