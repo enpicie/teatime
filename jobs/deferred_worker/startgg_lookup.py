@@ -91,6 +91,7 @@ def _update(tournament: startgg_api.Tournament, dated: bool, tournament_url: Opt
     return expression, values
 
 
+# MIRROR: src/commands/event/event_helper.py join_reply — keep in sync.
 def _reply(*parts: Optional[str]) -> str:
     """Reply lines, leaving out empty parts."""
     return "\n".join(part for part in parts if part)
@@ -156,6 +157,9 @@ def handle_startgg_lookup(details: dict, aws_services: AWSServices) -> dict:
     note = None
     if dated:
         head += f" · {describe_dates(tournament.start_at, tournament.end_at)}"
-        # It was saved with dates: say start.gg's replaced them.
-        note = worker_messages.DATES_FROM_STARTGG if details.get("start_at") else None
+        # Only when start.gg's dates differ from the ones the event was saved
+        # with: an edit that re-saves the dates the form showed changes nothing.
+        sent = (details.get("start_at"), details.get("end_at"))
+        if sent[0] and sent != (tournament.start_at, tournament.end_at):
+            note = worker_messages.DATES_FROM_STARTGG
     return {"content": _reply(head, note, tail), "components": components}

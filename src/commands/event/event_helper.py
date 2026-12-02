@@ -120,18 +120,15 @@ EVENT_URL = "event_url"
 COMMUNITY_URL = "community_url"
 LINK_LABELS = {EVENT_URL: "event link", COMMUNITY_URL: "community link"}
 
-# The form's field keys (section 3.4). A field's custom_id is its key, and for
-# the Description and Community link fields, which every form has, the key,
-# the separator and a value the command carries to the submit: the event's
-# name and the organizer's name. A field id is split at its first separator.
-FREQUENCY_FIELD = "fq"
-EVENT_URL_FIELD = "eu"
-STARTS_FIELD = "st"
-ENDS_FIELD = "en"
-NAME_CARRIER = "ds"
-ORGANIZER_NAME_CARRIER = "cu"
-FIELD_ATTRIBUTES = {FREQUENCY_FIELD: FREQUENCY, EVENT_URL_FIELD: EVENT_URL,
-                    NAME_CARRIER: DESCRIPTION, ORGANIZER_NAME_CARRIER: COMMUNITY_URL}
+# The form's field keys (section 3.4): the attribute each field fills, or, for
+# the two date fields, "starts" and "ends". A field's custom_id is its key. The
+# Description and Community link fields, which every form has, also carry a
+# value from the command after the separator: the Description field carries
+# the event's name ("description|<name>"), the Community link field the
+# organizer's name ("community_url|<organizer name>"). A field id is split at
+# its first separator, since names may contain one.
+STARTS = "starts"
+ENDS = "ends"
 
 FREQUENCY_HINT = "How often this event runs (e.g. First Wed. of the month, Biweekly, etc.)"
 STARTGG_HINT = "A start.gg tournament link fills in the dates for you"
@@ -154,7 +151,7 @@ _ZONE_CODES = {zone: f"{i:02d}" for i, zone in enumerate(TIMEZONES)}
 # Owner ids the bot writes: "d" and a Discord user id (17 to 20 digits).
 _OWNER_ID_PATTERN = re.compile(r"^d\d{17,20}$")
 _EVENT_ID_PATTERN = re.compile(r"^[a-z0-9]{1,20}$")
-_DISCORD_ID_PATTERN = re.compile(r"^\d{1,20}$")
+_DISCORD_ID_PATTERN = re.compile(r"^\d{17,20}$")
 # MIRROR: jobs/deferred_worker/worker_startgg_api.py _STARTGG_SLUG_PATTERN — keep in sync.
 _STARTGG_SLUG_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 # MIRROR: jobs/deferred_worker/worker_startgg_api.py _STARTGG_SHORT_NAME_PATTERN — keep in sync.
@@ -315,10 +312,10 @@ def check_text_fields(typed: Dict[str, str], kind: str) -> Tuple[dict, List[str]
     save, notes about dropped links). A missing required field or one over its
     cap raises: Discord enforces both in the form, so only an edited request
     gets here."""
-    fields = {DESCRIPTION: clean_text(typed.get(NAME_CARRIER), keep_newlines=True)}
+    fields = {DESCRIPTION: clean_text(typed.get(DESCRIPTION), keep_newlines=True)}
     checks = [(DESCRIPTION, "Description", DESCRIPTION_MAX, False)]
     if kind == event_model.SERIES:
-        fields[FREQUENCY] = clean_text(typed.get(FREQUENCY_FIELD))
+        fields[FREQUENCY] = clean_text(typed.get(FREQUENCY))
         checks.append((FREQUENCY, "Frequency", FREQUENCY_MAX, True))
     for key, label, cap, required in checks:
         if len(fields[key]) > cap:
@@ -327,8 +324,8 @@ def check_text_fields(typed: Dict[str, str], kind: str) -> Tuple[dict, List[str]
             raise EventInputError(f"{label} is required, so I saved nothing.")
 
     notes = []
-    for key, field_key in ((EVENT_URL, EVENT_URL_FIELD), (COMMUNITY_URL, ORGANIZER_NAME_CARRIER)):
-        link, reason = check_link(clean_text(typed.get(field_key)))
+    for key in (EVENT_URL, COMMUNITY_URL):
+        link, reason = check_link(clean_text(typed.get(key)))
         fields[key] = link
         if reason:
             notes.append(f"I left out the {LINK_LABELS[key]}: {reason}.")
@@ -357,18 +354,19 @@ def parse_local_time(value: str, zone: str, is_end: bool) -> Optional[str]:
         hour, minute = ("23", "59") if is_end else ("00", "00")
     try:
         local = datetime(int(year), int(month), int(day), int(hour), int(minute), tzinfo=ZoneInfo(zone))
-    except ValueError:
+        # A time at the very start or end of the calendar can't be moved to UTC.
+        return local.astimezone(timezone.utc).strftime(_UTC_FORMAT)
+    except (ValueError, OverflowError):
         return None
-    return local.astimezone(timezone.utc).strftime(_UTC_FORMAT)
 
 def format_local_time(utc_iso: Optional[str], zone: str) -> str:
     """A stored UTC time as the form shows it in `zone`, or "" for none or a
     stored value that isn't a UTC time."""
     try:
         moment = datetime.strptime(utc_iso or "", _UTC_FORMAT).replace(tzinfo=timezone.utc)
-    except ValueError:
+        return moment.astimezone(ZoneInfo(zone)).strftime(_LOCAL_FORMAT)
+    except (ValueError, OverflowError):
         return ""
-    return moment.astimezone(ZoneInfo(zone)).strftime(_LOCAL_FORMAT)
 
 def check_dates(typed: Dict[str, str], zone: str, startgg_link: bool,
                 now: Optional[datetime] = None) -> Tuple[Optional[str], Optional[str], List[str]]:
@@ -376,7 +374,7 @@ def check_dates(typed: Dict[str, str], zone: str, startgg_link: bool,
     (section 3.7). Nothing here refuses a save: a bad date is left out and the
     notes say why. With a start.gg link the lookup supplies the dates, so no
     dates is no problem."""
-    starts, ends = clean_text(typed.get(STARTS_FIELD)), clean_text(typed.get(ENDS_FIELD))
+    starts, ends = clean_text(typed.get(STARTS)), clean_text(typed.get(ENDS))
     notes = []
     if not starts:
         if ends:
@@ -485,14 +483,14 @@ def build_form(prefix: str, ref: Optional[str], pending: Pending, event: Optiona
     def value(key):
         return getattr(event, key) if event else None
 
-    event_link = TextField(EVENT_URL_FIELD, "Event link", LINK_MAX, required=False, value=value(EVENT_URL))
-    description = TextField(_carrier_id(NAME_CARRIER, pending.name), "Description", DESCRIPTION_MAX,
+    event_link = TextField(EVENT_URL, "Event link", LINK_MAX, required=False, value=value(EVENT_URL))
+    description = TextField(_carrier_id(DESCRIPTION, pending.name), "Description", DESCRIPTION_MAX,
                             required=False, paragraph=True, value=value(DESCRIPTION))
-    community = TextField(_carrier_id(ORGANIZER_NAME_CARRIER, organizer_name), "Community link", LINK_MAX,
+    community = TextField(_carrier_id(COMMUNITY_URL, organizer_name), "Community link", LINK_MAX,
                           required=False, value=value(COMMUNITY_URL))
     if event_type.kind == event_model.SERIES:
         fields = [
-            TextField(FREQUENCY_FIELD, "Frequency", FREQUENCY_MAX, required=True, value=value(FREQUENCY),
+            TextField(FREQUENCY, "Frequency", FREQUENCY_MAX, required=True, value=value(FREQUENCY),
                       description=FREQUENCY_HINT),
             event_link, description, community,
         ]
@@ -501,10 +499,10 @@ def build_form(prefix: str, ref: Optional[str], pending: Pending, event: Optiona
         event_link.description = STARTGG_HINT
         fields = [
             event_link,
-            TextField(STARTS_FIELD, "Starts", DATE_MAX, required=False,
+            TextField(STARTS, "Starts", DATE_MAX, required=False,
                       value=format_local_time(value("start_at"), zone) or None,
                       description=STARTS_HINT.format(zone=TIMEZONES.get(zone, zone))),
-            TextField(ENDS_FIELD, "Ends", DATE_MAX, required=False,
+            TextField(ENDS, "Ends", DATE_MAX, required=False,
                       value=format_local_time(value("end_at"), zone) or None, description=ENDS_HINT),
             description, community,
         ]
@@ -521,6 +519,12 @@ def read_form(custom_id: str, values: Dict[str, str], with_ref: bool
     parts = split_custom_id(custom_id, 7 if with_ref else 5)
     ref = (parts[0], parts[1]) if with_ref else None
     type_code, region_code, game_code, zone_code, organizer_discord_id = parts[-5:]
+    # The shape a form this bot sends has; anything else (a form from an older
+    # release, or an edited one) has expired.
+    if not (len(type_code) == len(region_code) == len(game_code) == 1
+            and (zone_code == NO_ZONE_CODE or (len(zone_code) == 2 and zone_code.isdigit()))
+            and (organizer_discord_id == "" or organizer_discord_id.isdigit())):
+        raise EventInputError(bot_messages.STALE_INTERACTION)
 
     type_choice = check_type(next((k for k, t in EVENT_TYPES.items() if t.code == type_code), None))
     region = check_region(next((r for r, code in _REGION_CODES.items() if code == region_code), None))
@@ -535,16 +539,16 @@ def read_form(custom_id: str, values: Dict[str, str], with_ref: bool
         typed[key] = text
         if separator:
             carried[key] = carried_value
-    if NAME_CARRIER not in carried or ORGANIZER_NAME_CARRIER not in carried:
+    if DESCRIPTION not in carried or COMMUNITY_URL not in carried:
         raise EventInputError(bot_messages.STALE_INTERACTION)
-    name = check_name(carried[NAME_CARRIER])
+    name = check_name(carried[DESCRIPTION])
 
     online = EVENT_TYPES[type_choice].event_type == event_model.ONLINE
     organizer, left_out = None, False
     if organizer_discord_id:
         check_discord_id(organizer_discord_id)
         if online:
-            organizer_name = check_organizer_name(carried[ORGANIZER_NAME_CARRIER])
+            organizer_name = check_organizer_name(carried[COMMUNITY_URL])
             if not organizer_name:
                 raise EventInputError(bot_messages.STALE_INTERACTION)
             organizer = (organizer_discord_id, organizer_name)
@@ -602,6 +606,7 @@ def saved_head(event: Event) -> str:
 def saved_tail(notes: List[str]) -> str:
     return "\n".join(notes)
 
+# MIRROR: jobs/deferred_worker/startgg_lookup.py _reply — keep in sync.
 def join_reply(*parts: str) -> str:
     """Reply lines, leaving out empty parts."""
     return "\n".join(part for part in parts if part)

@@ -465,12 +465,22 @@ class TestKindGuard(_WorkerCase):
         self.run_job({**DETAILS, "event_type": "online"})
         self.assertEqual(self.saved()["start_at"], "2027-02-14T15:00:00Z")
 
-    def test_typed_dates_replaced_by_start_gg_are_named_in_the_reply(self):
+    def test_dates_start_gg_changed_are_named_in_the_reply(self):
         self.answer(IMAGES)
-        result = self.run_job({**DETAILS, "start_at": "2027-02-01T00:00:00Z", "end_at": "2027-02-01T00:00:00Z"})
-        self.assertEqual(self.saved()["start_at"], "2027-02-14T15:00:00Z")
-        self.assertIn(f"\n{worker_messages.DATES_FROM_STARTGG}\n{TAIL}", result["content"])
-        self.assertNotIn(worker_messages.DATES_FROM_STARTGG, self.run_job()["content"])
+        for sent in (("2027-02-01T00:00:00Z", "2027-02-01T00:00:00Z"),  # other days typed
+                     ("2027-02-14T15:00:00Z", "2027-02-14T15:00:00Z")):  # the start, but no end
+            with self.subTest(sent=sent):
+                result = self.run_job({**DETAILS, "start_at": sent[0], "end_at": sent[1]})
+                self.assertEqual(self.saved()["start_at"], "2027-02-14T15:00:00Z")
+                self.assertIn(f"\n{worker_messages.DATES_FROM_STARTGG}\n{TAIL}", result["content"])
+
+    def test_dates_start_gg_agrees_with_or_none_sent_get_no_note(self):
+        # An edit re-saves the dates its form showed: start.gg's own.
+        self.answer(IMAGES)
+        for sent in (("2027-02-14T15:00:00Z", "2027-02-17T05:00:00Z"), (None, None)):
+            with self.subTest(sent=sent):
+                result = self.run_job({**DETAILS, "start_at": sent[0], "end_at": sent[1]})
+                self.assertNotIn(worker_messages.DATES_FROM_STARTGG, result["content"])
 
     def test_a_reply_with_no_notes_has_no_empty_line(self):
         self.answer(IMAGES)

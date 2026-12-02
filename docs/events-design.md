@@ -139,6 +139,28 @@ characters as typed. The list is `event_helper.LINK_HOSTS`; Noah adds hosts as o
 **Image rule.** `https` on `images.start.gg` exactly, at most 2000 characters, no login or port;
 anything else counts as no image.
 
+**Reading the table: the contract for sites.** This is the one place it is written; it follows the
+table above.
+
+- Read only items whose `SK` begins with `EVENT#`; ignore every other `SK` (old `PROFILE` items).
+  The owner is the `PK` after `ORG#`. Scan and follow `LastEvaluatedKey`.
+- Valid records have one of the four `kind`/`type` pairs (2.2), a known `region`, a non-empty
+  `games` list (DynamoDB `L` of strings) and a `name`. A record missing `kind` or `games`, or with
+  an invalid pair, is not valid yet (not migrated, or edited by hand): leave it out; don't guess
+  `kind` from `type` or `games` as AACC.
+- Game codes: `aacc`, `lumina`, in that order; a future `twilumina` may appear. Drop codes you
+  don't know; if none remain, leave the record out.
+- Every attribute is a string except `games`. An absent attribute has no value (empty values are
+  not stored). Times are UTC `YYYY-MM-DDTHH:MM:SSZ`; `end_at` equals `start_at` when no end is known.
+- A series has `frequency` and an organizer and no dates. A standalone record without `start_at`
+  has no dates yet. An Online event may have no organizer, no start.gg link and no start.gg dates;
+  a Major or Regional may have no `event_url`.
+- All text is plain text: render it as text, never HTML. Ignore attributes not in the table,
+  including the old `organizer_id`, `host_discord_id`, `host_name`.
+- Changes: the table's stream is `KEYS_ONLY` (2.8): each record carries only the changed item's
+  `PK` and `SK`; rescan on any record. Its ARN is the Terraform output `dynamodb_stream_arn` once
+  deployed. A reader creates its own consumer and IAM.
+
 ### 2.5 Dates and time zones
 
 Kept from earlier: times are stored in UTC and shown in each reader's zone. **One rule for every
@@ -331,25 +353,30 @@ at the doc's recommendation when Noah said "go ahead and build"):
   or `--` when the option wasn't given (the region's default applies). The organizer id is empty
   when none is given. Owner ids are checked to `d` + 17–20 digits, event ids to at most 20 lowercase
   letters and digits.
-- **Field ids:** a two-letter key; the Description and Community link fields (on every form) carry
-  a value after the key: `ds|<event name>`, `cu|<organizer name>` (at most 83 each). The others are
-  `fq`, `eu`, `st`, `en`. Each field id is split at its **first** `|`, since names may contain one.
+- **Field ids:** the attribute the field fills (`frequency`, `event_url`, `description`,
+  `community_url`), or `starts` / `ends`. The Description and Community link fields (on every form)
+  carry a value after the key: `description|<event name>` (at most 92) and
+  `community_url|<organizer name>` (at most 94). Each field id is split at its **first** `|`, since
+  names may contain one.
 - The **Edit details** button builds the ids from the stored event. Nothing is written before a
   form opens.
-- **Checked again on submit**, exactly as if typed: codes must map to choices, the organizer id must
-  be digits, both names are cleaned, capped at 80 and the event name must not be blank, and
+- **Checked again on submit**, exactly as if typed: the modal id must have the shape above (else
+  the "form has expired" reply, which also answers forms from 1.1.8), codes must map to choices, the
+  organizer id must be 17–20 digits, both names are cleaned, capped at 80 and the event name must not
+  be blank, and
   ownership is checked against the event ref. A crafted request can save only what its sender could
   have typed.
 - **Not tested live.** Discord stores custom_id as UTF-8 (staff comment on
   [discord-api-docs #6561](https://github.com/discord/discord-api-docs/issues/6561)), but how the
   100 is counted for non-ASCII text isn't documented. **Default (amendable):** a carried value whose
-  field id exceeds 100 UTF-16 units is refused at the command (3.7). Release 1's first live use
+  field id exceeds 100 UTF-16 units is refused at the command (3.7). So an event name of emoji alone
+  fits up to 44 (`description|` is 12 units, each emoji 2); any ASCII name up to 80 fits. Release 1's first live use
   saves an event named with accents, Japanese and an emoji and checks it saves exactly as typed. If
   that fails, the fallback is a short-lived draft record keyed under the caller, carrying every
   value, with only its id in the form.
 
-Longest custom_ids: new form 39; edit form 83; fields 83; **Edit details** 56; **Remove** 55;
-**Cancel** 12.
+Longest custom_ids: new form 39; edit form 83; fields 94 (`community_url|` and an 80-character
+organizer name); **Edit details** 56; **Remove** 55; **Cancel** 12.
 
 ### 3.5 Saving and the start.gg lookup
 
@@ -400,7 +427,8 @@ sight; the behaviour is the default.
 | No organizer role, or a DM | the organizer-role refusal |
 | `name` blank after cleaning | "The event name can't be blank, so I changed nothing."; nothing opens |
 | A carried name too long for its field id (3.4) | "That name is too long for Discord's form once its special characters are counted, so I changed nothing. Shorten it."; nothing opens |
-| `type`, `game`, `region` or `timezone` not a choice (an edited request) | "Pick a <option> from the list."; nothing opens |
+| `type`, `game`, `region` or `timezone` not a choice (an edited request) | "Pick a <option> from the list, so I changed nothing."; nothing opens |
+| An organizer id that isn't 17–20 digits (an edited request) | "Pick the organizer from the list of server members."; nothing opens |
 | Online series without an organizer (add, or edit with none stored) | "Online series need an organizer…"; nothing opens |
 | An organizer given for a Major or Regional | not saved; note "I left out the organizer: majors and regionals don't list one." |
 | The picked organizer isn't sent with the request | "Pick the organizer from the list of server members."; nothing opens |
@@ -408,16 +436,16 @@ sight; the behaviour is the default.
 | `timezone` given and the lookup supplies the dates | no note: the zone labelled the form and read any typed dates |
 | An event that's gone or not the caller's | "I couldn't find that event among the ones you can change…" |
 | `/event-edit` or **Edit details** on a stored event with no or unknown `kind`/`type`, `games` or `region`, without the option that fixes it | "This event has no <field> I know, so I changed nothing. Run `/event-edit` with the `<option>` option."; nothing opens |
-| Malformed modal or field ids (edited or stale request) | "That button or form has expired, so I changed nothing. Run the command again." |
+| Malformed modal or field ids (an edited request, or a form from 1.1.8 left open over the release) | "That button or form has expired, so I changed nothing. Run the command again." |
 | A required form field missing or over its cap (edited request) | "<Field> is required / is longer than N characters, so I saved nothing." |
 | A link that breaks the link rule | saved without it; note naming the link and why |
 | Standalone, no start.gg link, Starts empty | saved without dates; note "No dates: give a start.gg tournament link or a start time. It won't be listed until it has dates." |
-| Starts not in the format | saved without dates; note naming the value and `YYYY-MM-DD HH:MM` |
-| Ends not in the format | saved with `end_at` = `start_at`; note naming the value |
+| Starts not in the format, or a date that can't be moved to UTC (year 1 or 9999 at the calendar's edge) | saved without dates; note naming the value and `YYYY-MM-DD HH:MM` |
+| Ends not in the format, or at the calendar's edge | saved with `end_at` = `start_at`; note naming the value |
 | Ends without Starts | Ends ignored; note |
 | Ends before Starts | Ends dropped; note |
 | Starts in the past | saved; note "That start time has passed, so pages that hide past events won't show it." |
-| Dates typed and a start.gg link given | saved with typed dates; the lookup replaces them; the final reply notes "Dates come from start.gg for this link." |
+| Dates typed and a start.gg link given | saved with typed dates; the lookup replaces them. The final reply notes "Dates come from start.gg for this link." only when start.gg's start or end differs from the ones saved; an edit that re-saves the dates its form showed gets no note |
 | The lookup can't be queued | saved; note "I couldn't start the start.gg lookup. Use Edit details and save again to retry." |
 | start.gg unreachable, no such tournament, link leads to none, no dates yet, token not set | nothing written by the lookup; reply shows dates kept and the reason |
 | The event changed or was removed during the lookup | "That event was removed, or its link or type changed…"; nothing written |

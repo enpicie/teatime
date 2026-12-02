@@ -74,7 +74,7 @@ class TestChoices(unittest.TestCase):
 
     def test_discord_ids(self):
         self.assertEqual(event_helper.check_discord_id("123456789012345678"), "123456789012345678")
-        for bad in ("", None, "12a", "1" * 21, 123):
+        for bad in ("", None, "12a", "1" * 21, "1" * 16, 123):
             with self.subTest(value=bad), self.assertRaises(EventInputError):
                 event_helper.check_discord_id(bad)
 
@@ -172,17 +172,17 @@ class TestTextFields(unittest.TestCase):
         self.assertEqual((event_helper.NAME_MAX, event_helper.FREQUENCY_MAX, event_helper.DESCRIPTION_MAX), (80, 60, 500))
 
     def test_exactly_at_cap_is_accepted(self):
-        fields, notes = event_helper.check_text_fields({"fq": "f" * 60, "ds": "d" * 500}, "series")
+        fields, notes = event_helper.check_text_fields({"frequency": "f" * 60, "description": "d" * 500}, "series")
         self.assertEqual((len(fields["frequency"]), len(fields["description"])), (60, 500))
         self.assertEqual(notes, [])
 
     def test_a_standalone_event_has_no_frequency_and_needs_no_link(self):
-        fields, _ = event_helper.check_text_fields({"fq": "ignored", "eu": ""}, "standalone")
+        fields, _ = event_helper.check_text_fields({"frequency": "ignored", "event_url": ""}, "standalone")
         self.assertNotIn("frequency", fields)
         self.assertIsNone(fields["event_url"])
 
     def test_empty_optional_fields_become_none(self):
-        fields, _ = event_helper.check_text_fields({"fq": "f", "ds": "  "}, "series")
+        fields, _ = event_helper.check_text_fields({"frequency": "f", "description": "  "}, "series")
         self.assertEqual((fields["description"], fields["event_url"], fields["community_url"]), (None, None, None))
 
 
@@ -209,6 +209,13 @@ class TestDates(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertIsNone(event_helper.parse_local_time(value, "UTC", False))
 
+    def test_the_ends_of_the_calendar_are_not_times_either(self):
+        # Moving these to UTC would leave the years Python can hold.
+        self.assertIsNone(event_helper.parse_local_time("0001-01-01", "Asia/Tokyo", False))
+        self.assertIsNone(event_helper.parse_local_time("9999-12-31", "America/New_York", True))
+        self.assertEqual(event_helper.format_local_time("0001-01-01T00:00:00Z", "America/New_York"), "")
+        self.assertEqual(event_helper.format_local_time("9999-12-31T23:59:00Z", "Asia/Tokyo"), "")
+
     def test_stored_times_show_back_in_the_zone_of_the_edit(self):
         self.assertEqual(event_helper.format_local_time("2027-01-16T00:00:00Z", "America/New_York"), "2027-01-15 19:00")
         self.assertEqual(event_helper.format_local_time("2027-01-16T00:00:00Z", "Europe/Paris"), "2027-01-16 01:00")
@@ -224,7 +231,7 @@ class TestDates(unittest.TestCase):
                 self.assertEqual(event_helper.parse_local_time(shown, zone, False), stored)
 
     def check(self, starts="", ends="", link=False):
-        return event_helper.check_dates({"st": starts, "en": ends}, "America/New_York", link, now=NOW)
+        return event_helper.check_dates({"starts": starts, "ends": ends}, "America/New_York", link, now=NOW)
 
     def test_start_and_end(self):
         self.assertEqual(self.check("2027-01-15 19:00", "2027-01-15 23:00"),
@@ -256,7 +263,7 @@ class TestCarriedValues(unittest.TestCase):
 
     def round_trip(self, pending, typed=None, ref=None):
         modal = self.build(pending, ref)
-        return event_helper.read_form(modal["data"]["custom_id"], _submitted(modal, typed or {"fq": "Weekly"}),
+        return event_helper.read_form(modal["data"]["custom_id"], _submitted(modal, typed or {"frequency": "Weekly"}),
                                       with_ref=bool(ref))
 
     def test_what_the_command_decided_comes_back(self):
@@ -275,11 +282,30 @@ class TestCarriedValues(unittest.TestCase):
                 self.assertEqual((back.name, back.organizer), (name, ("1" * 18, "Melty | NA")))
 
     def test_a_name_too_long_for_a_field_id_is_refused(self):
-        # 80 characters, each two UTF-16 units: the field id would be 163.
+        # The field id is "description|" (12) and the name, counted in UTF-16
+        # units; each 🍵 is two. 44 of them is the longest emoji-only name.
+        for name, units in (("a" + "🍵" * 43, 99), ("🍵" * 44, 100)):
+            with self.subTest(units=units):
+                modal = self.build(_pending(name=name))
+                [carrier] = [c["component"]["custom_id"] for c in modal["data"]["components"]
+                             if c["component"]["custom_id"].startswith("description|")]
+                self.assertEqual(len(carrier.encode("utf-16-le")) // 2, units)
+        for name in ("a" + "🍵" * 44, "🍵" * 80):  # 101 and 172 units
+            with self.subTest(name=name[:3]), self.assertRaises(EventInputError) as caught:
+                self.build(_pending(name=name))
+            self.assertEqual(str(caught.exception), bot_messages.NAME_TOO_LONG_FOR_FORM)
+
+    def test_every_ascii_carried_value_fits_at_its_longest(self):
+        modal = self.build(_pending(name="M" * 80, organizer=("9" * 20, "N" * 80)))
+        lengths = sorted(len(c["component"]["custom_id"]) for c in modal["data"]["components"])
+        self.assertEqual(lengths[-2:], [92, 94])  # description|<80>, community_url|<80>
+
+    def test_a_tampered_name_over_the_cap_is_refused_on_submit(self):
+        modal = self.build(_pending())
+        values = {"frequency": "Weekly", "description|" + "x" * 81: "", "community_url|Melty NA": ""}
         with self.assertRaises(EventInputError) as caught:
-            self.build(_pending(name="🍵" * 80))
-        self.assertEqual(str(caught.exception), bot_messages.NAME_TOO_LONG_FOR_FORM)
-        self.build(_pending(name="🍵" * 48))  # 3 + 96 = 99 units
+            event_helper.read_form(modal["data"]["custom_id"], values, with_ref=False)
+        self.assertIn("longer than 80", str(caught.exception))
 
     def test_custom_ids_at_their_longest_fit_discords_limit(self):
         ref = event_helper.build_event_ref("d" + "9" * 20, "a" * 20)
@@ -301,14 +327,18 @@ class TestCarriedValues(unittest.TestCase):
 
     def test_tampered_values_are_checked_again(self):
         good = self.build(_pending())
-        values = _submitted(good, {"fq": "Weekly"})
+        values = _submitted(good, {"frequency": "Weekly"})
         prefix = event_helper.NEW_MODAL
         cases = {
             f"{prefix}|x|0|a|--|{'1' * 18}": bot_messages.PICK_FROM_LIST.format(option="type"),
             f"{prefix}|s|9|a|--|{'1' * 18}": bot_messages.PICK_FROM_LIST.format(option="region"),
             f"{prefix}|s|0|z|--|{'1' * 18}": bot_messages.PICK_FROM_LIST.format(option="game"),
             f"{prefix}|s|0|a|99|{'1' * 18}": bot_messages.PICK_FROM_LIST.format(option="time zone"),
-            f"{prefix}|s|0|a|--|notanid": bot_messages.PICK_ORGANIZER,
+            f"{prefix}|s|0|a|--|{'1' * 16}": bot_messages.PICK_ORGANIZER,
+            f"{prefix}|s|0|a|--|notanid": bot_messages.STALE_INTERACTION,
+            f"{prefix}|s|0|a|5|{'1' * 18}": bot_messages.STALE_INTERACTION,
+            # A 1.1.8 form whose organizer name holds the separator.
+            f"{prefix}|o|0|{'1' * 18}|Melty | NA": bot_messages.STALE_INTERACTION,
             f"{prefix}|s|0|a|--|": bot_messages.ORGANIZER_REQUIRED,
             f"{prefix}|s|0|a|--": bot_messages.STALE_INTERACTION,
         }
@@ -317,9 +347,9 @@ class TestCarriedValues(unittest.TestCase):
                 event_helper.read_form(custom_id, values, with_ref=False)
             self.assertEqual(str(caught.exception), expected)
         custom_id = good["data"]["custom_id"]
-        for broken, expected in (({"fq": "Weekly"}, bot_messages.STALE_INTERACTION),
-                                 ({"fq": "Weekly", "ds|  ": "", "cu|Melty NA": ""}, bot_messages.NAME_BLANK),
-                                 ({"fq": "Weekly", "ds|Melty": "", "cu|": ""}, bot_messages.STALE_INTERACTION)):
+        for broken, expected in (({"frequency": "Weekly"}, bot_messages.STALE_INTERACTION),
+                                 ({"frequency": "Weekly", "description|  ": "", "community_url|Melty NA": ""}, bot_messages.NAME_BLANK),
+                                 ({"frequency": "Weekly", "description|Melty": "", "community_url|": ""}, bot_messages.STALE_INTERACTION)):
             with self.subTest(fields=broken), self.assertRaises(EventInputError) as caught:
                 event_helper.read_form(custom_id, broken, with_ref=False)
             self.assertEqual(str(caught.exception), expected)
