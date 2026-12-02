@@ -263,7 +263,9 @@ you can inspect it.
 `/set-icon` and `/set-banner` take a file upload (an ATTACHMENT option). The bot
 checks access and Discord's declared size and hands the file's Discord URL to
 the worker, which downloads it (capped while streaming), checks the real format
-and size with Pillow, stores it in the images bucket under
+and size with Pillow, turns it upright, re-saves it in the same format with no
+embedded metadata (the ICC colour profile kept; an animation keeps its first
+frame), stores that copy in the images bucket under
 `events/<event_id>/<icon|banner>-<random>.<ext>`, points the record at
 `https://<images host>/<that key>`, and deletes the image it replaced. An image
 on that host is hand-set; the start.gg lookup and the weekly refresh never touch

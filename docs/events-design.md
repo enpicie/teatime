@@ -122,6 +122,8 @@ The host tells them apart; there is no other field. The host comes from the dist
 creates (output `images_base_url`) and reaches all three Lambdas as `IMAGES_HOST`; nothing has it
 written in. A hand-set image is never written or removed by the lookup or the refresh. Every upload
 gets a new name, so a URL never changes what it shows. An icon is square; a banner is any shape.
+A stored image is a re-saved copy carrying no embedded metadata (no location, camera or dates);
+only the pixels, transparency and the ICC colour profile are kept.
 
 ### `current_dates`
 
@@ -402,16 +404,32 @@ Teatime keeps its own.
 2. The worker checks the host again and downloads with a 5-second connect and 20-second read
    timeout, no redirects, counting bytes as they arrive and stopping past the cap (the declared size
    isn't trusted).
-3. Pillow reads the real format and size from the bytes: PNG, JPEG or WebP only; at most 4096 pixels
-   on each side (Pillow refuses more than 4096×4096 pixels before decoding, so a small file can't
-   unpack into a huge image); `verify()`, then a full decode, which catches a cut-short file; an
-   icon must be square.
-4. The file is stored at `events/<event_id>/<icon|banner>-<random>.<ext>` with its `Content-Type`
+3. Pillow reads the real format and size from the bytes: PNG, JPEG or WebP only (a multi-picture
+   JPEG, as some phones save, counts as JPEG); at most 4096 pixels on each side (Pillow refuses more
+   than 4096×4096 pixels before decoding, so a small file can't unpack into a huge image);
+   `verify()`, then a full decode, which catches a cut-short file. An animation is decoded to its
+   first frame only.
+4. The image is turned upright by its EXIF orientation (`ImageOps.exif_transpose`), so a phone photo
+   isn't stored sideways, and an icon must be square as it now stands.
+5. It is re-saved in its own format, and that copy is what is stored, never the uploaded bytes:
+   - **Kept:** the pixels, transparency (PNG, WebP; a palette PNG with a transparent colour becomes
+     RGBA), and the ICC colour profile when there is one: it changes how colours look and carries
+     nothing personal.
+   - **Dropped:** everything else: EXIF (location, camera, dates, orientation once applied, embedded
+     thumbnails), XMP, IPTC, PNG text chunks, comments, and every frame after the first.
+   - **Settings:** PNG lossless with `optimize`; JPEG at quality 92 with full colour resolution
+     (4:4:4); WebP at quality 90, or lossless when the upload's first image is lossless (its first
+     image chunk is `VP8L`). A mode a format can't be written in is converted (to RGB, or RGBA where
+     there is transparency); CMYK JPEG stays CMYK.
+   - The stored file can be larger or smaller than the upload; the size cap applies to the upload.
+   - If re-saving fails, nothing is stored or written: "I couldn't prepare that image for saving, so
+     I changed nothing. Try exporting it again."
+6. The copy is stored at `events/<event_id>/<icon|banner>-<random>.<ext>` with its `Content-Type`
    and `Cache-Control: public, max-age=31536000, immutable`.
-5. The record is pointed at it (and `updated_at` set) only if the record still exists; if it doesn't,
+7. The record is pointed at it (and `updated_at` set) only if the record still exists; if it doesn't,
    the new file is deleted again.
-6. The image it replaced is deleted, if it was set by hand.
-7. The reply becomes `Saved the icon of <name>: <url>`. Any failure leaves the record as it was.
+8. The image it replaced is deleted, if it was set by hand.
+9. The reply becomes `Saved the icon of <name>: <url>`. Any failure leaves the record as it was.
 
 **Removing.** Only an image set by hand can be removed; for one from start.gg, or none, the command
 says so and changes nothing. Otherwise it asks, with Remove and Cancel (`/event-remove`'s Cancel).
@@ -457,6 +475,7 @@ Every reply is private; "nothing opens" means no form appears.
 | Declared size (or the download) over the cap | "That file is larger than 2 MB." / "…5 MB." |
 | Not PNG, JPEG or WebP (GIF, SVG, a renamed text file) | "I can only use PNG, JPEG or WebP images." |
 | A damaged or cut-short image | "I couldn't read that image; the file looks damaged or cut short." |
+| Re-saving the image fails | "I couldn't prepare that image for saving, so I changed nothing. Try exporting it again."; nothing stored |
 | More than 4096 pixels on a side, or a decompression bomb | "That image is too large: at most 4096 pixels on each side." |
 | A non-square icon | "Icons must be square; yours is 600×400." |
 | Discord's download fails (an error status, a redirect, a timeout) | "I couldn't download that file from Discord. Try again." |
@@ -716,7 +735,10 @@ been seen yet.
 - No bot command changes the config item.
 - One bad entry in the admin list makes the whole config item invalid.
 - Image size caps: 2 MB for an icon, 5 MB for a banner.
-- Image formats: PNG, JPEG and WebP; animated PNG and WebP are accepted as uploaded.
+- Image formats: PNG, JPEG and WebP.
+- An animated PNG or WebP is stored as its first frame.
+- Re-save quality: JPEG 92 at 4:4:4, lossy WebP 90; PNG and lossless WebP stay lossless.
+- The ICC colour profile is kept; all other embedded metadata is dropped.
 - At most 4096 pixels on each side of an image.
 - Setting or removing an image by hand sets `updated_at`.
 - Stored images are cached for a year (`immutable`): every upload gets a new name.

@@ -18,12 +18,12 @@ image_commands_mapping: CommandMapping = {
     "set-icon": {
         "function": image_commands.set_icon,
         "description": "Set an event's icon: a square PNG, JPEG or WebP image, up to 2 MB",
-        "params": [autocomplete_handlers.IMAGE_EVENT_PARAM, _image("A square PNG, JPEG or WebP image, up to 2 MB")],
+        "params": [autocomplete_handlers.IMAGE_EVENT_PARAM, _image("A square PNG, JPEG or WebP image, up to 2 MB; an animation keeps its first frame")],
     },
     "set-banner": {
         "function": image_commands.set_banner,
         "description": "Set an event's banner: a PNG, JPEG or WebP image, up to 5 MB",
-        "params": [autocomplete_handlers.IMAGE_EVENT_PARAM, _image("A PNG, JPEG or WebP image, up to 5 MB")],
+        "params": [autocomplete_handlers.IMAGE_EVENT_PARAM, _image("A PNG, JPEG or WebP image, up to 5 MB; an animation keeps its first frame")],
     },
     "remove-icon": {
         "function": image_commands.remove_icon,

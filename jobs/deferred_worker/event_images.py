@@ -8,7 +8,9 @@ host (IMAGES_HOST, the CloudFront distribution). Its URL on that host is what
 marks it as hand-set; the start.gg lookup never touches it.
 
 image-set: download the upload from Discord's CDN (capped while streaming),
-read its real format and size, store it under a new name, point the record at
+read its real format and size, turn it upright, re-save it in the same format
+with no embedded metadata (EXIF, XMP, IPTC, text chunks, comments; an animation
+keeps its first frame), store that copy under a new name, point the record at
 it (only if the record still exists), then delete the image it replaced. Any
 failure leaves the record as it was; a stored file the record never pointed at
 is deleted again.
@@ -31,7 +33,7 @@ from urllib.parse import urlsplit
 
 import requests
 from botocore.exceptions import BotoCoreError, ClientError
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 import startgg_lookup
 import worker_constants as constants
@@ -50,8 +52,20 @@ IMAGE_KEY_PREFIX = "events/"
 # MIRROR: src/commands/image/image_helper.py STORED_NAME — keep in sync.
 STORED_NAME = r"(icon|banner)-[0-9a-f]{16}\.(png|jpg|webp)"
 
-# The formats kept, by Pillow's name: (file extension, Content-Type).
-FORMATS = {"PNG": ("png", "image/png"), "JPEG": ("jpg", "image/jpeg"), "WEBP": ("webp", "image/webp")}
+# The formats accepted, by Pillow's name: (file extension, Content-Type). A
+# multi-picture JPEG (MPO, as some phones save) is a JPEG and is stored as one.
+FORMATS = {"PNG": ("png", "image/png"), "JPEG": ("jpg", "image/jpeg"), "MPO": ("jpg", "image/jpeg"),
+           "WEBP": ("webp", "image/webp")}
+OPEN_FORMATS = ("PNG", "JPEG", "WEBP")  # Pillow opens an MPO through its JPEG plugin
+# Every image is re-saved in its own format: never the uploaded bytes.
+SAVE_FORMATS = {"PNG": "PNG", "JPEG": "JPEG", "MPO": "JPEG", "WEBP": "WEBP"}
+# The modes each format is written in as they are; any other is converted.
+WRITABLE_MODES = {"PNG": ("1", "L", "LA", "RGB", "RGBA", "I", "I;16"), "JPEG": ("L", "RGB", "CMYK"),
+                  "WEBP": ("RGB", "RGBA")}
+# Default (changeable): high enough to keep event art clean. JPEG also keeps
+# full colour resolution (4:4:4). A lossless WebP stays lossless; PNG is lossless.
+JPEG_QUALITY = 92
+WEBP_QUALITY = 90
 # The largest side, in pixels. Pillow refuses to open anything with more pixels
 # than a square of this side (a decompression bomb) before decoding it.
 MAX_SIDE = 4096
@@ -105,23 +119,68 @@ def download(url: str, max_bytes: int, limit_label: str) -> bytes:
     return bytes(data)
 
 
+def _is_lossless_webp(data: bytes) -> bool:
+    """Whether a WebP's (first) image is lossless: its first image chunk is
+    VP8L (lossless), not "VP8 " (lossy). Chunk headers come before any image
+    data, so the first of the two found is the image's own."""
+    lossless, lossy = data.find(b"VP8L", 12), data.find(b"VP8 ", 12)
+    return lossless != -1 and (lossy == -1 or lossless < lossy)
+
+
+def _writable(image: Image.Image, kind: str, transparent: bool) -> Image.Image:
+    """The image in a mode its format can be written in; transparency kept."""
+    if image.mode in WRITABLE_MODES[kind]:
+        return image
+    if kind == "JPEG":
+        return image.convert("RGB")
+    alpha = transparent or "A" in image.getbands()
+    return image.convert("RGBA" if alpha else "RGB")
+
+
+def _reencode(image: Image.Image, kind: str, lossless_webp: bool) -> bytes:
+    """A fresh file of the same format holding only the pixels, transparency
+    and the ICC colour profile: no EXIF, XMP, IPTC, text chunks or comments.
+    The image's `info` is emptied first, since Pillow falls back to it for
+    some of these on save."""
+    icc_profile = image.info.get("icc_profile")
+    transparent = "transparency" in image.info
+    clean = _writable(image, kind, transparent).copy()
+    clean.info = {}
+    options = {"icc_profile": icc_profile} if icc_profile else {}
+    if kind == "PNG":
+        options.update(optimize=True)
+    elif kind == "JPEG":
+        options.update(quality=JPEG_QUALITY, subsampling=0)
+    elif lossless_webp:
+        options.update(lossless=True)
+    else:
+        options.update(quality=WEBP_QUALITY, method=6)
+    out = io.BytesIO()
+    clean.save(out, SAVE_FORMATS[kind], **options)
+    return out.getvalue()
+
+
 def inspect(data: bytes, slot: str) -> tuple:
-    """(extension, Content-Type, width, height) of an image read from its
-    bytes: PNG, JPEG or WebP only, at most MAX_SIDE on each side, fully
-    decodable, and square for an icon. Raises ImageRejected."""
+    """(stored bytes, extension, Content-Type, width, height) of an upload:
+    PNG, JPEG or WebP only, at most MAX_SIDE on each side, fully decodable,
+    turned upright by its EXIF orientation, square for an icon (as stored),
+    then re-saved in the same format with no embedded metadata (an animation
+    keeps its first frame). The uploaded bytes are never what is stored.
+    Raises ImageRejected."""
     too_many = ImageRejected(worker_messages.IMAGE_TOO_MANY_PIXELS.format(side=MAX_SIDE))
     with warnings.catch_warnings():
         # Pillow warns past MAX_IMAGE_PIXELS and refuses past twice that: both refuse here.
         warnings.simplefilter("error", Image.DecompressionBombWarning)
         try:
-            with Image.open(io.BytesIO(data), formats=list(FORMATS)) as probe:
+            with Image.open(io.BytesIO(data), formats=list(OPEN_FORMATS)) as probe:
                 kind, (width, height) = probe.format, probe.size
                 if width > MAX_SIDE or height > MAX_SIDE:
                     raise too_many
                 probe.verify()
             # verify() leaves the image unusable; decoding it fully catches a cut-short file.
-            with Image.open(io.BytesIO(data), formats=list(FORMATS)) as image:
-                image.load()
+            with Image.open(io.BytesIO(data), formats=list(OPEN_FORMATS)) as image:
+                image.load()  # the first frame of an animation
+                upright = ImageOps.exif_transpose(image)
         except (Image.DecompressionBombError, Image.DecompressionBombWarning):
             raise too_many
         except UnidentifiedImageError:
@@ -130,10 +189,16 @@ def inspect(data: bytes, slot: str) -> tuple:
             raise ImageRejected(worker_messages.IMAGE_DAMAGED)
     if kind not in FORMATS:
         raise ImageRejected(worker_messages.IMAGE_FORMAT)
+    width, height = upright.size
     if slot == "icon" and width != height:
         raise ImageRejected(worker_messages.IMAGE_NOT_SQUARE.format(width=width, height=height))
+    try:
+        stored = _reencode(upright, SAVE_FORMATS[kind], kind == "WEBP" and _is_lossless_webp(data))
+    except Exception as e:
+        logger.warning(f"[event_images] re-save failed format={kind} mode={upright.mode}: {type(e).__name__}")
+        raise ImageRejected(worker_messages.IMAGE_RESAVE_FAILED)
     extension, content_type = FORMATS[kind]
-    return extension, content_type, width, height
+    return stored, extension, content_type, width, height
 
 
 def new_key(event_id: str, slot: str, extension: str) -> str:
@@ -187,14 +252,14 @@ def handle_image_set(details: dict, aws_services) -> dict:
         return {"content": worker_messages.IMAGES_NOT_SET_UP}
     try:
         data = download(details["url"], MAX_BYTES[slot], SIZE_LABELS[slot])
-        extension, content_type, width, height = inspect(data, slot)
+        stored, extension, content_type, width, height = inspect(data, slot)
     except ImageRejected as e:
         logger.info(f"[event_images] rejected event={event_id} slot={slot}: {e}")
         return {"content": str(e)}
 
     s3_client, key = aws_services.s3_client, new_key(event_id, slot, extension)
     try:
-        s3_client.put_object(Bucket=constants.IMAGES_BUCKET, Key=key, Body=data,
+        s3_client.put_object(Bucket=constants.IMAGES_BUCKET, Key=key, Body=stored,
                              ContentType=content_type, CacheControl=CACHE_CONTROL)
     except (ClientError, BotoCoreError) as e:
         logger.warning(f"[event_images] store failed event={event_id}: {type(e).__name__}")

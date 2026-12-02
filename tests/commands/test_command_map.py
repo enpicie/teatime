@@ -109,9 +109,9 @@ class TestCommandMap(unittest.TestCase):
                     "file_types": [".png", ".jpg", ".jpeg", ".webp"]}
         expected = {
             "set-icon": ("Set an event's icon: a square PNG, JPEG or WebP image, up to 2 MB",
-                         [event, image("A square PNG, JPEG or WebP image, up to 2 MB")]),
+                         [event, image("A square PNG, JPEG or WebP image, up to 2 MB; an animation keeps its first frame")]),
             "set-banner": ("Set an event's banner: a PNG, JPEG or WebP image, up to 5 MB",
-                           [event, image("A PNG, JPEG or WebP image, up to 5 MB")]),
+                           [event, image("A PNG, JPEG or WebP image, up to 5 MB; an animation keeps its first frame")]),
             "remove-icon": ("Remove an icon you set (asks first); a start.gg event gets start.gg's back", [event]),
             "remove-banner": ("Remove a banner you set (asks first); a start.gg event gets start.gg's back", [event]),
         }
