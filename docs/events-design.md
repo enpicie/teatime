@@ -483,6 +483,9 @@ been seen yet.
 - **Who may use the bot** is the config item, changed by hand with an AWS login; an edit applies
   to the next interaction. Neither attribute name is a reserved word; the commands name them
   through placeholders anyway. Discord ids are strings.
+  The commands below are bash: run them in Git Bash. Windows PowerShell strips the double quotes
+  from JSON passed to `aws`, so they fail there. The DynamoDB console's item editor works too
+  (the item whose `PK` is `CONFIG`): keep every id a String, never a Number.
 
   Create it (once; fails if it exists):
 
