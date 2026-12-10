@@ -244,7 +244,10 @@ that hasn't ended, and stamps `synced_at` (design doc, "The weekly refresh").
 An online record gets `current_dates`, one entry per game: the start of the
 tournament's soonest upcoming event for that game and the tournament's end
 (start.gg videogame ids in `STARTGG_VIDEOGAME_IDS`,
-`jobs/deferred_worker/worker_startgg_api.py`). Its Terraform is
+`jobs/deferred_worker/worker_startgg_api.py`). A second rule runs the same
+Lambda every hour at minute 30 with the input `{"pass": "hourly"}`: it looks up
+only the online records whose current start has passed (or that have none) and
+writes only when something changed (design doc, "The hourly pass"). Its Terraform is
 `terraform/infra/startgg_refresh.tf`, and it needs the deploy role to have
 EventBridge permissions (design doc, "Where it lives").
 

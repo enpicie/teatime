@@ -261,13 +261,25 @@ def update_expression(values: dict) -> tuple[str, dict, dict]:
     return expression, names, expression_values
 
 
+def _differs(item: dict, values: dict) -> bool:
+    """Whether writing `values` ({attribute: value, None to remove}) would
+    change `item`. synced_at isn't among the values, so it never counts."""
+    return any(item.get(attribute) != value for attribute, value in values.items())
+
+
 def refresh_event(table, owner_id: str, event_id: str, kind: str, event_type: Optional[str], games,
                   region: Optional[str], event_url: str, slug: Optional[str], short_name: Optional[str],
-                  hand_set=()) -> Refresh:
+                  hand_set=(), compare_to: Optional[dict] = None) -> Refresh:
     """Reads the tournament `event_url` leads to and writes what the record
     takes from it, only if the record still exists with this link, kind and
     type. A standalone event that would get no start is a failed lookup; an
     online record that would get no `current_dates` has it removed.
+
+    `compare_to` is the record as the caller read it (the hourly pass, "The
+    hourly pass"): when every value the lookup would write, images and a
+    rewritten link included, already equals what it holds, nothing is written,
+    `synced_at` included, so nothing goes down the table's stream. That is
+    UPDATED with `changed` False. Without it, every successful lookup writes.
 
     `region` is the record's own (chosen by its organizer, never read from
     start.gg): of a game's events, those tagged for it count when any is
@@ -292,6 +304,8 @@ def refresh_event(table, owner_id: str, event_id: str, kind: str, event_type: Op
     # A short link on a standalone event becomes the tournament's own link.
     if kind == STANDALONE and not slug:
         values["event_url"] = startgg_api.STARTGG_TOURNAMENT_URL.format(slug=tournament.slug)
+    if compare_to is not None and not _differs(compare_to, values):
+        return Refresh(UPDATED, changed=False, values=values)
     expression, names, expression_values = update_expression(values)
     condition = "attribute_exists(PK) AND #url = :url AND #kind = :kind AND #type = :type"
     guard_values = {}
@@ -314,8 +328,7 @@ def refresh_event(table, owner_id: str, event_id: str, kind: str, event_type: Op
             raise
         logger.info(f"[startgg_lookup] event changed or removed event={event_id}")
         return Refresh(CHANGED, values=values)
-    old = response.get("Attributes", {})
-    changed = any(old.get(attribute) != value for attribute, value in values.items())
+    changed = _differs(response.get("Attributes", {}), values)
     logger.info(f"[startgg_lookup] saved event={event_id} kind={kind} changed={changed}")
     return Refresh(UPDATED, changed=changed, values=values)
 

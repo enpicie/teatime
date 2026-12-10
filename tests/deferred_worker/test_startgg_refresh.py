@@ -273,10 +273,10 @@ class TestBadPaths(RefreshCase):
     def test_an_unexpected_error_on_one_record_never_stops_the_run(self):
         real = startgg_refresh.startgg_lookup.refresh_event
 
-        def boom_once(table, owner_id, event_id, *args):
+        def boom_once(table, owner_id, event_id, *args, **kwargs):
             if event_id == "series":
                 raise RuntimeError("boom")
-            return real(table, owner_id, event_id, *args)
+            return real(table, owner_id, event_id, *args, **kwargs)
 
         self.tournaments["frosty-faustings-xix-2027"] = _tournament("frosty-faustings-xix-2027")
         with patch.object(startgg_refresh.startgg_lookup, "refresh_event", side_effect=boom_once):
@@ -378,13 +378,219 @@ class TestRegionTags(RefreshCase):
         real = startgg_refresh.startgg_lookup.refresh_event
         seen = {}
 
-        def spy(table, owner_id, event_id, kind, event_type, games, region, *args):
+        def spy(table, owner_id, event_id, kind, event_type, games, region, *args, **kwargs):
             seen[event_id] = region
-            return real(table, owner_id, event_id, kind, event_type, games, region, *args)
+            return real(table, owner_id, event_id, kind, event_type, games, region, *args, **kwargs)
 
         with patch.object(startgg_refresh.startgg_lookup, "refresh_event", side_effect=spy):
             self.run_refresh()
         self.assertEqual(seen, {"naser1": "north-america", "euser1": "emea", "asser1": "asia"})
+
+
+def _entry(start, end=None):
+    return {"start_at": start, "end_at": end or start}
+
+
+PAST_START = (NOW - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+SERIES_LINK = "https://www.start.gg/tournament/melty-weekly-12"
+
+
+class TestHourlyDue(unittest.TestCase):
+    """Which records the hourly pass looks up (docs/events-design.md, "The hourly pass")."""
+    now = NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def due(self, item):
+        return startgg_refresh.is_due_hourly(item, self.now)
+
+    def series(self, **extra):
+        return _record("s1", "series", "online", SERIES_LINK, **extra)
+
+    def test_a_series_with_no_current_dates_is_due(self):
+        self.assertTrue(self.due(self.series()))
+
+    def test_a_series_whose_start_has_passed_or_is_now_is_due(self):
+        for start in (PAST_START, self.now):
+            with self.subTest(start=start):
+                self.assertTrue(self.due(self.series(current_dates={"aacc": _entry(start)})))
+
+    def test_a_series_with_only_future_starts_isnt_due(self):
+        self.assertFalse(self.due(self.series(current_dates={"aacc": _entry(FUTURE_START)})))
+        self.assertFalse(self.due(self.series(games=["aacc", "lumina"], current_dates={
+            "aacc": _entry(FUTURE_START), "lumina": _entry(FUTURE_END)})))
+
+    def test_one_game_past_and_one_future_is_due(self):
+        self.assertTrue(self.due(self.series(games=["aacc", "lumina"], current_dates={
+            "aacc": _entry(FUTURE_START), "lumina": _entry(PAST_START)})))
+
+    def test_a_game_without_an_entry_or_an_entry_without_a_start_is_due(self):
+        for current in ({"aacc": _entry(FUTURE_START)}, {"aacc": _entry(FUTURE_START), "lumina": {}},
+                        {"aacc": _entry(FUTURE_START), "lumina": {"start_at": None}}, {}, "not a map"):
+            with self.subTest(current=current):
+                self.assertTrue(self.due(self.series(games=["aacc", "lumina"], current_dates=current)))
+
+    def test_an_online_event_that_hasnt_ended_follows_its_current_dates(self):
+        online = lambda **extra: _record("o1", "standalone", "online", SERIES_LINK, **extra)
+        self.assertTrue(self.due(online()))   # no dates yet
+        self.assertTrue(self.due(online(start_at=PAST_START, end_at=FUTURE_END,
+                                        current_dates={"aacc": _entry(PAST_START, FUTURE_END)})))
+        self.assertFalse(self.due(online(start_at=FUTURE_START, end_at=FUTURE_END,
+                                         current_dates={"aacc": _entry(FUTURE_START, FUTURE_END)})))
+
+    def test_an_online_event_that_has_ended_isnt_due(self):
+        self.assertFalse(self.due(_record("o1", "standalone", "online", SERIES_LINK, start_at=PAST_START,
+                                          end_at=PAST_END, current_dates={"aacc": _entry(PAST_START, PAST_END)})))
+
+    def test_majors_and_regionals_arent_due(self):
+        for event_type in ("major", "regional"):
+            with self.subTest(event_type=event_type):
+                self.assertFalse(self.due(_record("m1", "standalone", event_type, SERIES_LINK)))
+                self.assertFalse(self.due(_record("m1", "standalone", event_type, SERIES_LINK,
+                                                  start_at=PAST_START, end_at=FUTURE_END)))
+
+    def test_a_record_without_a_start_gg_link_isnt_due(self):
+        for link in ("https://challonge.com/melty", "https://www.start.gg/league/melty/details"):
+            with self.subTest(link=link):
+                self.assertFalse(self.due(_record("s1", "series", "online", link)))
+        no_link = self.series()
+        del no_link["event_url"]
+        self.assertFalse(self.due(no_link))
+
+    def test_a_record_without_the_invariant_isnt_due(self):
+        self.assertFalse(self.due(self.series(region="moon")))
+        self.assertFalse(self.due({k: v for k, v in self.series().items() if k != "organizer_name"}))
+
+
+class _RecordingTable:
+    """The table, recording every update_item request."""
+    def __init__(self, table):
+        self.table = table
+        self.updates = []
+
+    def scan(self, **kwargs):
+        return self.table.scan(**kwargs)
+
+    def update_item(self, **kwargs):
+        self.updates.append(kwargs)
+        return self.table.update_item(**kwargs)
+
+
+# A tournament whose only dates have passed: a series on it stays due every hour,
+# and a lookup gives the same dates each time.
+PAST_TS, PAST_END_TS = 1795654800, 1795669200   # 2026-11-26T01:00:00Z to 2026-11-26T05:00:00Z
+PAST_AT, PAST_END_AT = "2026-11-26T01:00:00Z", "2026-11-26T05:00:00Z"
+FAR_END_TS, FAR_END_AT = 4102444800, "2100-01-01T00:00:00Z"
+
+
+class TestTheHourlyPass(RefreshCase):
+    def setUp(self):
+        super().setUp()
+        self.tournaments.update({"melty-weekly-12": _tournament("melty-weekly-12"),
+                                 "melty-weekly-11": _tournament("melty-weekly-11", start=PAST_TS, end=PAST_END_TS)})
+        self.recording = _RecordingTable(self.table)
+
+    def run_pass(self, pass_name="hourly"):
+        with self.assertLogs(level="INFO") as logs:
+            counts = startgg_refresh.run(self.recording, pass_name)
+        self.logs = logs.output
+        return counts
+
+    def settled(self, event_id="done01", **extra):
+        """A series on a finished tournament, already holding all a lookup would write."""
+        return _record(event_id, "series", "online", "https://www.start.gg/tournament/melty-weekly-11",
+                       **{"current_dates": {"aacc": _entry(PAST_AT, PAST_END_AT)}, "icon_url": ICON,
+                          "synced_at": "2026-11-26T09:00:00Z", **extra})
+
+    def test_records_that_arent_due_are_skipped_with_no_start_gg_request(self):
+        self.put(_record("major1", "standalone", "major", SERIES_LINK),
+                 _record("future", "series", "online", SERIES_LINK, current_dates={"aacc": _entry(FUTURE_START)}),
+                 _record("chall1", "series", "online", "https://challonge.com/melty"),
+                 _record("ended1", "standalone", "online", SERIES_LINK, start_at=PAST_START, end_at=PAST_END,
+                         current_dates={"aacc": _entry(PAST_START, PAST_END)}))
+        counts = self.run_pass()
+        self.assertEqual(counts, {"refreshed": 0, "unchanged": 0, "failed": 0, "changed": 0, "skipped": 4})
+        self.mock_post.assert_not_called()
+        self.mock_get.assert_not_called()
+        self.assertEqual(self.recording.updates, [])
+
+    def test_an_unchanged_lookup_writes_nothing_not_even_synced_at(self):
+        self.put(self.settled())
+        before = self.stored("done01")
+        counts = self.run_pass()
+        self.assertEqual((counts["unchanged"], counts["refreshed"]), (1, 0))
+        self.assertEqual(self.mock_post.call_count, 1)   # it was looked up
+        self.assertEqual(self.recording.updates, [])
+        self.assertEqual(self.stored("done01"), before)
+
+    def test_the_weekly_run_still_writes_synced_at_on_the_same_unchanged_record(self):
+        self.put(self.settled())
+        counts = self.run_pass("weekly")
+        self.assertEqual(counts["unchanged"], 1)
+        self.assertEqual(len(self.recording.updates), 1)
+        self.assertNotEqual(self.stored("done01")["synced_at"], "2026-11-26T09:00:00Z")
+
+    def test_a_changed_lookup_writes_through_the_guarded_update(self):
+        self.put(_record("moved1", "series", "online", SERIES_LINK, current_dates={"aacc": _entry(PAST_START)},
+                         synced_at="2026-11-26T09:00:00Z"))
+        counts = self.run_pass()
+        self.assertEqual(counts["refreshed"], 1)
+        stored = self.stored("moved1")
+        self.assertEqual(stored["current_dates"], {"aacc": _entry(START_AT, END_AT)})
+        self.assertNotEqual(stored["synced_at"], "2026-11-26T09:00:00Z")
+        self.assertEqual(stored["updated_at"], "2026-12-01T00:00:00Z")
+        [update] = self.recording.updates
+        self.assertIn("attribute_exists(PK) AND #url = :url AND #kind = :kind AND #type = :type",
+                      update["ConditionExpression"])
+        record_invariant.assert_clean(self, stored)
+
+    def test_a_series_with_no_current_dates_gets_them(self):
+        self.put(_record("new001", "series", "online", SERIES_LINK))
+        self.assertEqual(self.run_pass()["refreshed"], 1)
+        self.assertEqual(self.stored("new001")["current_dates"], {"aacc": _entry(START_AT, END_AT)})
+
+    def test_an_image_alone_counts_as_a_change(self):
+        self.put(self.settled(icon_url="https://images.start.gg/images/tournament/1/old-icon.png"))
+        self.assertEqual(self.run_pass()["refreshed"], 1)
+        self.assertEqual(len(self.recording.updates), 1)
+        self.assertEqual(self.stored("done01")["icon_url"], ICON)
+
+    def test_a_hand_set_image_is_no_change(self):
+        hand_set = "https://images.example.test/events/done01/icon-0123456789abcdef.png"
+        self.put(self.settled(icon_url=hand_set))
+        with patch.object(startgg_refresh.startgg_lookup.constants, "IMAGES_HOST", "images.example.test"):
+            counts = self.run_pass()
+        self.assertEqual(counts["unchanged"], 1)
+        self.assertEqual(self.recording.updates, [])
+        self.assertEqual(self.stored("done01")["icon_url"], hand_set)
+
+    def test_an_online_events_short_link_rewritten_counts_as_a_change(self):
+        # A long-running Online event whose dates already match: only the link changes.
+        self.tournaments["lumina-league"] = _tournament("lumina-league", start=PAST_TS, end=FAR_END_TS)
+        self.redirects["lumleague"] = "lumina-league"
+        self.put(_record("onl001", "standalone", "online", "https://www.start.gg/lumleague", start_at=PAST_AT,
+                         end_at=FAR_END_AT, current_dates={"aacc": _entry(PAST_AT, FAR_END_AT)}, icon_url=ICON))
+        counts = self.run_pass()
+        self.assertEqual(counts["refreshed"], 1)
+        [update] = self.recording.updates
+        self.assertEqual(self.stored("onl001")["event_url"], "https://www.start.gg/tournament/lumina-league")
+        self.assertEqual((self.stored("onl001")["start_at"], self.stored("onl001")["end_at"]), (PAST_AT, FAR_END_AT))
+
+    def test_it_is_paced_and_its_summary_names_the_pass(self):
+        self.put(self.settled("done01"), self.settled("done02"),
+                 _record("major1", "standalone", "major", SERIES_LINK))
+        self.run_pass()
+        self.assertEqual(self.waits, [startgg_refresh.PACE_SECONDS])
+        [summary] = [line for line in self.logs if "[startgg_refresh] done" in line]
+        self.assertIn("done pass=hourly refreshed=0 unchanged=2 failed=0 changed=0 skipped=1", summary)
+        self.run_pass("weekly")
+        [summary] = [line for line in self.logs if "[startgg_refresh] done" in line]
+        self.assertIn("done pass=weekly ", summary)
+
+    def test_a_failed_lookup_writes_nothing_and_counts_failed(self):
+        self.put(_record("moved1", "series", "online", SERIES_LINK, current_dates={"aacc": _entry(PAST_START)}))
+        self.tournaments["melty-weekly-12"] = requests.ConnectionError("down")
+        counts = self.run_pass()
+        self.assertEqual(counts["failed"], 1)
+        self.assertEqual(self.recording.updates, [])
 
 
 class _PagedTable:
@@ -422,6 +628,18 @@ class TestHandlerAndMirrors(RefreshCase):
         with patch.object(startgg_refresh.aws_client, "get_aws_services", return_value=services), \
                 self.assertLogs(level="INFO"):
             self.assertEqual(startgg_refresh.handler({"source": "aws.events"}, None)["refreshed"], 0)
+
+    def test_the_handler_runs_the_hourly_pass_only_for_the_hourly_rules_input(self):
+        services = Mock(dynamodb_table=self.table)
+        cases = [({"pass": "hourly"}, "hourly"), ({"source": "aws.events", "detail-type": "Scheduled Event"}, "weekly"),
+                 (None, "weekly"), ({}, "weekly"), ({"pass": "weekly"}, "weekly"), ({"pass": "Hourly"}, "weekly"),
+                 ({"pass": ["hourly"]}, "weekly"), ("hourly", "weekly")]
+        for event, pass_name in cases:
+            with self.subTest(event=event), \
+                    patch.object(startgg_refresh.aws_client, "get_aws_services", return_value=services), \
+                    patch.object(startgg_refresh, "run", return_value={}) as run:
+                startgg_refresh.handler(event, None)
+                run.assert_called_once_with(self.table, pass_name)
 
     def test_its_complete_check_mirrors_the_bots(self):
         self.assertEqual(set(startgg_refresh.KIND_TYPE_PAIRS), set(event_helper.TYPE_LABELS))

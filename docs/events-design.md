@@ -282,7 +282,8 @@ changed item's `PK` and `SK`, so a reader rescans on any record
 ([DynamoDB Streams](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html)).
 Its ARN is the Terraform output `dynamodb_stream_arn`. Teatime creates no consumer; a reader creates
 its own consumer and IAM. The weekly refresh writes `synced_at` on every linked record it checks, so
-each gives one stream record a week. Setting or removing an image gives one (two when a removal
+each gives one stream record a week. The hourly pass gives one only when a lookup changes a record
+(a series moving on to its next session), never for an unchanged hour. Setting or removing an image gives one (two when a removal
 brings start.gg's back). An edit to the config item gives one stream record like any other write. A view type can't be changed without replacing the stream (a
 new ARN). The table has `lifecycle { prevent_destroy = true }`: a plan that would replace it, or
 destroy it while its block is in the configuration, fails. It doesn't protect a resource whose
@@ -638,12 +639,17 @@ session.
   next edition behind its short link, or its tournament's next event for its region.
 - **It writes only when something changes.** When every value the lookup would write, apart from
   `synced_at`, equals what the scanned item holds, nothing is written, `synced_at` included, so an
-  unchanged hour sends nothing down the table's stream to the sites. The weekly run still writes `synced_at`
-  on every successful check.
+  unchanged hour sends nothing down the table's stream to the sites. The weekly run still writes
+  `synced_at` on every successful check. "Unchanged" compares strings exactly, image URLs included
+  (start.gg's `?ehk=…` query too): if start.gg answered with a different image URL each time, every
+  due record would be written each hour. After a release, the first quiet hours' summary lines
+  (`done pass=hourly refreshed=…`) show whether it does.
 - The same pacing (one record every 1.6 seconds), logging (a summary line with `refreshed`,
   `unchanged`, `failed`, `changed`, `skipped`, by `event_id` only) and no retry as the weekly run;
   the next hour is the retry. The summary says which pass ran.
-- Same role and permissions as the weekly run; no new resource but the rule and its target.
+- Same Lambda, role and permissions as the weekly run; the only new resources are the rule
+  (`teatime-startgg-refresh-hourly-prod`), its target and the Lambda permission that lets that rule
+  invoke the function.
 
 ## 4. Where it lives
 
@@ -651,11 +657,11 @@ session.
   `event_commands.py`, the model in `src/database/models/event.py`, messages in
   `src/utils/bot_messages.py`. Discord signature verification is the first thing `lambda_handler`
   does.
-- `jobs/deferred_worker/`: the worker and the weekly refresh. It can't import `src/`; what both need
-  is copied with `MIRROR` comments.
+- `jobs/deferred_worker/`: the worker and the scheduled refresh (weekly and hourly passes). It can't
+  import `src/`; what both need is copied with `MIRROR` comments.
 - `terraform/infra/`: the table and stream (`dynamodb.tf`), the bot and API Gateway (`main.tf`), the
-  worker and queue (`deferred_worker.tf`), the start.gg token (`startgg.tf`), the weekly refresh
-  (`startgg_refresh.tf`), images (`images.tf`).
+  worker and queue (`deferred_worker.tf`), the start.gg token (`startgg.tf`), the scheduled refresh
+  and its two rules (`startgg_refresh.tf`), images (`images.tf`).
 - Images: `src/commands/image/` (the commands and the image rule) and
   `jobs/deferred_worker/event_images.py` (download, checks, storage). The worker imports
   `event_images`, and Pillow with it, only when an image job runs, so a missing or broken Pillow
@@ -673,7 +679,7 @@ session.
   `requirements.txt`; the layer is built in AWS's Lambda Python image for arm64, where pip takes
   Pillow's `manylinux_2_28_aarch64` wheel.
 - The deploy role, `tf-apigw-ddb-lambda-sqs` (managed in `aws-tf-iam-roles`), needs
-  `EventBridgeFullAccess` for the weekly refresh's rule and target and `S3FullAccess` and
+  `EventBridgeFullAccess` for the refresh's two rules and targets and `S3FullAccess` and
   `CloudFrontFullAccess` for the images bucket and distribution, on top of its Lambda, API Gateway,
   SQS, DynamoDB, Secrets Manager and CloudWatch policies.
 - Who may use the bot: the config item in the table, edited by hand (no release carries it); the
@@ -700,6 +706,13 @@ session.
 
   `--cli-read-timeout 0` keeps the CLI waiting past its 60-second default
   ([AWS CLI options](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-options.html)).
+  That runs the weekly pass. The hourly pass takes its input; AWS CLI v2 reads a payload as base64
+  unless told otherwise, hence `--cli-binary-format`. Run it in Git Bash: Windows PowerShell strips
+  the JSON's double quotes and Lambda gets invalid input.
+
+  ```bash
+  aws lambda invoke --cli-read-timeout 0 --region us-east-2 --function-name teatime-startgg-refresh-prod --cli-binary-format raw-in-base64-out --payload '{"pass":"hourly"}' refresh-result.json && cat refresh-result.json
+  ```
 - **Who may use the bot** is the config item, changed by hand with an AWS login; an edit applies
   to the next interaction. Neither attribute name is a reserved word; the commands name them
   through placeholders anyway. Discord ids are strings.

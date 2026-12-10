@@ -1,7 +1,9 @@
 # ── Feature: scheduled start.gg refresh ───────────────────────────────────────
-# docs/events-design.md, "The weekly refresh". An EventBridge rule runs a second Lambda
-# from the deferred worker's zip and layer (no pipeline change) once a week; it
-# re-reads start.gg for every linked record and stamps synced_at.
+# docs/events-design.md, "The weekly refresh" and "The hourly pass". Two EventBridge
+# rules run a second Lambda from the deferred worker's zip and layer (no pipeline
+# change): once a week it re-reads start.gg for every linked record and stamps
+# synced_at; every hour, with the input {"pass": "hourly"}, it looks up only the
+# online records whose current start has passed and writes only what changed.
 #
 # Releasing this file needs the deploy role (AWS_ROLE_ARN_LAMBDA_APIGW_DDB_SQS,
 # tf-apigw-ddb-lambda-sqs) to have EventBridgeFullAccess first ("Where it lives").
@@ -58,7 +60,7 @@ resource "aws_iam_role_policy" "startgg_refresh_policy" {
 
 resource "aws_lambda_function" "startgg_refresh" {
   function_name = "${local.startgg_refresh_name}-${var.deployment_env}"
-  description   = "Weekly start.gg refresh of every linked event"
+  description   = "Weekly start.gg refresh of every linked event, and the hourly pass"
   s3_bucket     = data.aws_s3_bucket.lambda_bucket.id
   s3_key        = data.aws_s3_object.deferred_worker_zip_latest.key
   handler       = "startgg_refresh.handler"
@@ -66,7 +68,9 @@ resource "aws_lambda_function" "startgg_refresh" {
   architectures = [var.architecture]
   role          = aws_iam_role.startgg_refresh_role.arn
   # One record every 1.6 s plus start.gg's answers: a few dozen records take
-  # minutes at most; 900 s is Lambda's ceiling.
+  # minutes at most; 900 s is Lambda's ceiling. Kept under 30 minutes, the gap
+  # between the weekly run's start (:00) and the hourly pass's (:30), so a run
+  # that starts on time is over before the other starts.
   timeout     = 900
   memory_size = 256
 
@@ -109,9 +113,32 @@ resource "aws_lambda_permission" "startgg_refresh_eventbridge" {
   source_arn    = aws_cloudwatch_event_rule.startgg_refresh_schedule.arn
 }
 
+# Every hour at minute 30, off the weekly run's start (docs/events-design.md,
+# "The hourly pass"). Its input names the pass; the weekly rule sends none.
+resource "aws_cloudwatch_event_rule" "startgg_refresh_hourly" {
+  name                = "${local.startgg_refresh_name}-hourly-${var.deployment_env}"
+  description         = "Runs the hourly pass of the start.gg refresh"
+  schedule_expression = "cron(30 * * * ? *)"
+}
+
+resource "aws_cloudwatch_event_target" "startgg_refresh_hourly" {
+  rule      = aws_cloudwatch_event_rule.startgg_refresh_hourly.name
+  target_id = "${local.startgg_refresh_name}-hourly-target"
+  arn       = aws_lambda_function.startgg_refresh.arn
+  input     = jsonencode({ pass = "hourly" })
+}
+
+resource "aws_lambda_permission" "startgg_refresh_hourly_eventbridge" {
+  statement_id  = "AllowExecutionFromEventBridgeHourly"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.startgg_refresh.function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.startgg_refresh_hourly.arn
+}
+
 # An EventBridge rule invokes the Lambda asynchronously, and Lambda retries a
 # failed asynchronous invocation twice by default; a run that timed out with
-# start.gg down would run three times. The next week's run is the retry.
+# start.gg down would run three times. The next run (week or hour) is the retry.
 # https://docs.aws.amazon.com/lambda/latest/api/API_PutFunctionEventInvokeConfig.html
 resource "aws_lambda_function_event_invoke_config" "startgg_refresh" {
   function_name          = aws_lambda_function.startgg_refresh.function_name

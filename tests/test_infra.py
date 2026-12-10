@@ -65,6 +65,36 @@ class TestInfra(unittest.TestCase):
         self.assertRegex(retries, r"function_name\s*=\s*aws_lambda_function\.startgg_refresh\.function_name")
         self.assertRegex(retries, r"maximum_retry_attempts\s*=\s*0\b")
 
+    def test_the_hourly_pass_runs_the_same_lambda_from_a_second_rule(self):
+        refresh = (INFRA / "startgg_refresh.tf").read_text(encoding="utf-8")
+        rule = _block(refresh, 'resource "aws_cloudwatch_event_rule" "startgg_refresh_hourly"')
+        self.assertRegex(rule, r'schedule_expression\s*=\s*"cron\(30 \* \* \* \? \*\)"')
+        self.assertRegex(rule, r'name\s*=\s*"\$\{local\.startgg_refresh_name\}-hourly-\$\{var\.deployment_env\}"')
+        target = _block(refresh, 'resource "aws_cloudwatch_event_target" "startgg_refresh_hourly"')
+        self.assertRegex(target, r"rule\s*=\s*aws_cloudwatch_event_rule\.startgg_refresh_hourly\.name")
+        self.assertRegex(target, r"arn\s*=\s*aws_lambda_function\.startgg_refresh\.arn")
+        self.assertRegex(target, r'input\s*=\s*jsonencode\(\{\s*pass\s*=\s*"hourly"\s*\}\)')
+        # The weekly rule sends no input, so its run is the weekly one.
+        self.assertNotRegex(_block(refresh, 'resource "aws_cloudwatch_event_target" "startgg_refresh"'), r"\binput\b")
+        permission = _block(refresh, 'resource "aws_lambda_permission" "startgg_refresh_hourly_eventbridge"')
+        self.assertRegex(permission, r'principal\s*=\s*"events\.amazonaws\.com"')
+        self.assertRegex(permission, r"source_arn\s*=\s*aws_cloudwatch_event_rule\.startgg_refresh_hourly\.arn")
+        self.assertRegex(permission, r"function_name\s*=\s*aws_lambda_function\.startgg_refresh\.function_name")
+        # Statement ids are unique per function.
+        ids = re.findall(r'statement_id\s*=\s*"([^"]+)"', refresh)
+        self.assertEqual(len(ids), len(set(ids)), ids)
+        # One Lambda, one role: the pass adds the rule, its target and permission only.
+        self.assertEqual(len(re.findall(r'resource "aws_lambda_function" ', refresh)), 1)
+        self.assertEqual(len(re.findall(r'resource "aws_iam_role" ', refresh)), 1)
+        self.assertEqual(len(re.findall(r'resource "aws_cloudwatch_event_rule" ', refresh)), 2)
+
+    def test_a_refresh_that_starts_on_time_ends_before_the_other_pass_starts(self):
+        # The weekly run starts at :00 and the hourly at :30; a timeout under 30 minutes
+        # means neither can still be running when the other starts.
+        function = _block((INFRA / "startgg_refresh.tf").read_text(encoding="utf-8"),
+                          'resource "aws_lambda_function" "startgg_refresh"')
+        self.assertLess(int(re.search(r"timeout\s*=\s*(\d+)", function).group(1)), 30 * 60)
+
     def test_the_refresh_lambda_runs_the_handler_in_the_worker_package_from_its_zip(self):
         refresh = (INFRA / "startgg_refresh.tf").read_text(encoding="utf-8")
         function = _block(refresh, 'resource "aws_lambda_function" "startgg_refresh"')
