@@ -429,7 +429,8 @@ class TestHourlyDue(unittest.TestCase):
                 self.assertTrue(self.due(self.series(games=["aacc", "lumina"], current_dates=current)))
 
     def test_an_online_event_that_hasnt_ended_follows_its_current_dates(self):
-        online = lambda **extra: _record("o1", "standalone", "online", SERIES_LINK, **extra)
+        def online(**extra):
+            return _record("o1", "standalone", "online", SERIES_LINK, **extra)
         self.assertTrue(self.due(online()))   # no dates yet
         self.assertTrue(self.due(online(start_at=PAST_START, end_at=FUTURE_END,
                                         current_dates={"aacc": _entry(PAST_START, FUTURE_END)})))
