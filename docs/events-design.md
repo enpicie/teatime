@@ -138,19 +138,20 @@ of the record's games.
 ```
 
 - One entry per code in `games`, no other keys; each entry exactly `start_at` and `end_at`, UTC.
-- `start_at`: the start of that game's soonest **upcoming** start.gg event at the tournament. An
-  event starting exactly now counts as upcoming; one already under way does not. When all of the
-  game's events have started, the most recent one's start; when the tournament has no event for the
-  game (or none with a start), the tournament's own start.
+- `start_at`: the start of that game's soonest **upcoming** start.gg event at the tournament, among
+  the events that count for the record's region (Region tags, in section 3). An event starting
+  exactly now counts as upcoming; one already under way does not. When all of those events have
+  started, the most recent one's start; when the tournament has no event for the game (or none with
+  a start), the tournament's own start.
 - `end_at`: the tournament's end; if it is missing or before the entry's start, the entry's start.
   (A start.gg event has a start and no end.)
 - Removed whole when the link changes, when it stops being a start.gg link, or when a successful
   lookup finds the tournament has no dates. A failed lookup keeps it.
 - An Online event with a start.gg link also has top-level `start_at` / `end_at`, its overall span:
-  the earliest start among the tournament's events for its games (started or not, so it doesn't move
-  while the event runs), else the tournament's start; the end the tournament's end when on or after
-  that, else the start. An Online event with typed dates and no start.gg link has top-level dates
-  only.
+  the earliest start among the tournament's events that count for its games and region (started or
+  not, so it doesn't move while the event runs), else the tournament's start; the end the
+  tournament's end when on or after that, else the start. An Online event with typed dates and no
+  start.gg link has top-level dates only.
 - A Major or Regional has the tournament's own `start_at` / `end_at` and never `current_dates`.
 
 ### Dates and time zones
@@ -498,7 +499,7 @@ Every reply is private; "nothing opens" means no form appears.
 
 `refresh_event` (`jobs/deferred_worker/startgg_lookup.py`) finds the tournament a record's link leads
 to and reads, in one query, its `slug`, `shortSlug`, `startAt`, `endAt`, `images { url type }` and
-its events for Teatime's games (`startAt`, `videogame { id }`)
+its events for Teatime's games (`name`, `startAt`, `videogame { id }`)
 ([start.gg Tournament](https://developer.start.gg/reference/tournament.doc.html)). Then it makes one
 write, only if the record still exists with the same `event_url`, `kind` and `type`:
 
@@ -538,7 +539,53 @@ sent, since the local DynamoDB stand-in doesn't reject reserved words.
   ([Rate Limits](https://developer.start.gg/docs/rate-limits/)).
 - The worker filters by game again, comparing ids as integers whether they arrive as strings or
   numbers, and ignores an event with no start.
-- **The pick** per game, and each fallback, are in `current_dates` above.
+- **The pick** per game, and each fallback, are in `current_dates` above, run over the events that
+  count for the record's region (Region tags, below).
+
+### Region tags
+
+An organizer hosting more than one region can run them as one start.gg tournament behind one short
+link, with an event per region for the same game (`Lumina NA`, `Lumina EU`), and add a Teatime
+record for each region with that same link. Each record follows its own region's event, told apart
+by a tag in the start.gg event's name. The short link stays each record's link, so every new
+edition is picked up with no edit. Majors and Regionals take the tournament's own dates, not its
+events', so tags don't apply to them.
+
+| Region | Tags |
+|---|---|
+| North America | `NA`, `North America` |
+| LATAM North | `LAN` |
+| South America | `South America`, `BR`, `SUD` |
+| EMEA | `EMEA`, `EU`, `Europe` |
+| Asia | `Asia`, `JP`, `SEA`, `APAC` |
+
+- **Where a tag counts in a name:** exactly as written above (case matters), either as a whole word,
+  with the start or end of the name or whitespace on each side (`Lumina EU`, `EU Lumina`), or as
+  the whole of a pair of parentheses or square brackets (`Lumina (EU)`, `Lumina(EU)`, `[EU] Lumina`).
+  Whitespace is any kind: a space, several, a tab or a non-breaking space. Punctuation never bounds
+  a tag: `Lumina-EU`, `Lumina EU:`, `(EU`, `[EU)`, `EUROPE`, `eu` and `Eu` carry no tag. A two-word
+  tag follows the same rule as a whole, with any whitespace between its words (`North  America`).
+- **`SA` and `LATAM` are not tags.** `SA` also stands for South Africa and Saudi Arabia, both EMEA;
+  `LATAM` covers two of Teatime's regions.
+- **Only the record's own region's tags are looked for.** An NA record looks for `NA` and
+  `North America` and nothing else; an `EU` tag means nothing to it, and is never read as a sign
+  that the tournament is split by region.
+- **Which events count, per game on the record**, among the tournament's events for the game that
+  have a start:
+  1. One or more carries a tag for the record's region: only those count. An event with tags for
+     two regions counts for both.
+  2. None does: all of them count, as before tags existed. One region's brackets in one tournament
+     (two midweeks of a month) need no tags.
+- **So a split tournament needs a tag on every region's event that a record follows.** An NA record
+  on a tournament with `Lumina` and `Lumina EU` finds no NA tag, counts both events, and may show the
+  EU bracket's date; naming the first `Lumina NA` fixes it.
+- **The series form says so** under Event link: "If supporting multiple regions in 1 tourney, tag
+  region name in event name (e.g. NA, (NA), or [NA])" (`SERIES_LINK_HINT`).
+- **Where it lives:** `REGION_TAGS` in `jobs/deferred_worker/startgg_lookup.py`; only the worker
+  reads tags. Every caller of the lookup passes the record's `region`: the save-time job and the
+  image-removal job (which puts start.gg's image back) from the job's details, the refresh from the
+  item it scanned. A job queued by an earlier release carries no region: every event counts, and the
+  next weekly refresh applies the tags.
 
 ### Resolving a short link
 
@@ -571,6 +618,32 @@ been seen yet.
   the next week's run is the retry.
 - Its own role, `LambdaExecutionRole-teatime-startgg-refresh-prod`: `dynamodb:Scan` and
   `dynamodb:UpdateItem` on the table and `secretsmanager:GetSecretValue` on the start.gg token.
+
+### The hourly pass
+
+Teatime owns whether a series' data is current: a site shows what the table holds and corrects
+nothing. A weekly refresh alone leaves a series pointing at a session that has passed until the next
+Sunday: a series that runs twice a week never shows its second session, a short link moved to the
+next edition after Sunday shows it a week late, and a tournament's second event of the same game and
+region shows only after the refresh. The hourly pass moves a series on within the hour after each
+session.
+
+- The same Lambda, from a second EventBridge rule, every hour at minute 30: `cron(30 * * * ? *)`,
+  with the input `{"pass": "hourly"}`. Minute 30 keeps it off the weekly run's start.
+- It scans the `EVENT#` items and refreshes only the **due** ones: an online record that satisfies
+  the invariant, has a start.gg tournament or short link, and either has no `current_dates` or has
+  an entry whose `start_at` is now or past. An Online event that has ended isn't due. Everything
+  else is skipped and costs no start.gg request.
+- A record stays due, and is looked up each hour, until start.gg gives it an upcoming start: the
+  next edition behind its short link, or its tournament's next event for its region.
+- **It writes only when something changes.** When every value the lookup would write, apart from
+  `synced_at`, equals what the scanned item holds, nothing is written, `synced_at` included, so an
+  unchanged hour sends nothing down the table's stream to the sites. The weekly run still writes `synced_at`
+  on every successful check.
+- The same pacing (one record every 1.6 seconds), logging (a summary line with `refreshed`,
+  `unchanged`, `failed`, `changed`, `skipped`, by `event_id` only) and no retry as the weekly run;
+  the next hour is the retry. The summary says which pass ran.
+- Same role and permissions as the weekly run; no new resource but the rule and its target.
 
 ## 4. Where it lives
 
@@ -721,12 +794,21 @@ been seen yet.
 - A `current_dates` entry ends at the tournament's end.
 - An Online event's overall span starts at its games' earliest event, started or not.
 - A tournament returning 50 game events is read from those 50.
+- An online record follows only the events tagged for its own region, when any is; else all of the
+  game's events.
+- A record looks only for its own region's tags, never other regions'.
+- The region tags, matched case-sensitively, as a whole word between any whitespace or inside
+  parentheses or square brackets; punctuation never bounds a tag.
+- `SA` and `LATAM` are not tags.
 - A tournament with no dates removes `current_dates`; for a standalone event it is a failed lookup.
 - A save-time job queued by 1.2.0 leaves `current_dates` alone.
 - A standalone event's short link is rewritten to the tournament's own link.
 - The refresh covers every linked series and every standalone event that hasn't ended.
 - The refresh runs weekly, Sundays at 10:00 UTC.
-- `synced_at` is written on every successful check.
+- The hourly pass runs at minute 30 and looks up only online records whose current start has passed
+  or that have none.
+- `synced_at` is written on every successful check of the weekly run; the hourly pass writes only
+  when something changed.
 - A failed scheduled run isn't retried.
 - A record without the invariant can be removed but not edited.
 - The table has `prevent_destroy`.

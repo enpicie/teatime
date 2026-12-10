@@ -314,7 +314,8 @@ def handle_image_remove(details: dict, aws_services) -> dict:
     # A start.gg record: the lookup puts start.gg's image back, when there is one.
     result = startgg_lookup.refresh_event(
         aws_services.dynamodb_table, details["owner_id"], event_id, details["kind"], details.get("event_type"),
-        details.get("games"), details["event_url"], details.get("slug"), details.get("short_name"),
+        details.get("games"), details.get("region"), details["event_url"], details.get("slug"),
+        details.get("short_name"),
         details.get("hand_set") or ())
     if result.status == startgg_lookup.FAILED:
         return {"content": worker_messages.IMAGE_REMOVED_STARTGG_FAILED.format(

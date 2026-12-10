@@ -258,6 +258,13 @@ class TestSeries(EventTestCase):
                                  ("series", "online", slug, short_name))
                 self.assertEqual(details["tail"], "")
 
+    def test_the_job_carries_the_records_region_for_its_region_tags(self):
+        for region in ("north-america", "emea", "asia"):
+            with self.subTest(region=region):
+                self.add_series({**SERIES_DETAILS, "event_url": "https://www.start.gg/meltymulti"}, region=region)
+                [job] = self.queued()
+                self.assertEqual(job["details"]["region"], region)
+
     def test_another_link_replies_at_once(self):
         for link in ("https://challonge.com/x", "https://www.start.gg/league/melty-league/details", ""):
             with self.subTest(link=link):

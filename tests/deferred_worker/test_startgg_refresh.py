@@ -347,6 +347,46 @@ class TestTheLiveTableAfterTheDeploy(RefreshCase):
         record_invariant.assert_clean(self, self.stored("1kroo9"))
 
 
+class TestRegionTags(RefreshCase):
+    """One tournament behind one short link with an NA and an EU Type Lumina
+    bracket, and a series for each region with that link: the refresh passes
+    each record's own region, so each follows its own bracket."""
+    def setUp(self):
+        super().setUp()
+        link = "https://www.start.gg/meltymulti"
+        self.put(_record("naser1", "series", "online", link, games=["lumina"], region="north-america"),
+                 _record("euser1", "series", "online", link, games=["lumina"], region="emea"),
+                 _record("asser1", "series", "online", link, games=["lumina"], region="asia"))
+        events = [{"name": "Lumina NA", "startAt": 1796347800, "videogame": {"id": 36865}},   # 2026-12-04T01:30:00Z
+                  {"name": "Lumina (EU)", "startAt": 1796410800, "videogame": {"id": 36865}}]  # 2026-12-04T19:00:00Z
+        self.tournaments["meltymulti"] = {
+            **_tournament("melty-multi-1", start=1796347800, end=1796428800, short_slug="meltymulti"), "events": events}
+
+    def test_each_record_follows_its_own_regions_event(self):
+        with patch.object(startgg_refresh.startgg_lookup, "_now", return_value="2026-12-02T12:00:00Z"):
+            counts = self.run_refresh()
+        self.assertEqual((counts["refreshed"], counts["failed"]), (3, 0))
+        start = {event_id: self.stored(event_id)["current_dates"]["lumina"]["start_at"]
+                 for event_id in ("naser1", "euser1", "asser1")}
+        # Asia has no tagged event, so both count and the soonest wins.
+        self.assertEqual(start, {"naser1": "2026-12-04T01:30:00Z", "euser1": "2026-12-04T19:00:00Z",
+                                 "asser1": "2026-12-04T01:30:00Z"})
+        for event_id in start:
+            record_invariant.assert_clean(self, self.stored(event_id))
+
+    def test_the_record_s_region_reaches_the_lookup(self):
+        real = startgg_refresh.startgg_lookup.refresh_event
+        seen = {}
+
+        def spy(table, owner_id, event_id, kind, event_type, games, region, *args):
+            seen[event_id] = region
+            return real(table, owner_id, event_id, kind, event_type, games, region, *args)
+
+        with patch.object(startgg_refresh.startgg_lookup, "refresh_event", side_effect=spy):
+            self.run_refresh()
+        self.assertEqual(seen, {"naser1": "north-america", "euser1": "emea", "asser1": "asia"})
+
+
 class _PagedTable:
     """The table, but every scan page holds at most two items, so a run spans pages."""
     def __init__(self, table):

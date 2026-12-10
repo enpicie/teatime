@@ -12,6 +12,8 @@ guarded update, what the record takes from it:
   entry per game in its `games`, each that game's next start at the tournament
   and the tournament's end (current_dates_map);
 - an Online event also: its overall `start_at` / `end_at` (event_span);
+  both over the events that count for the record's region: of a game's events,
+  only those whose name carries the region's tag when any does (REGION_TAGS);
 - a Major or Regional: the tournament's own `start_at` / `end_at`;
 - a standalone event's short link becomes the tournament's own link; a
   series' link never changes.
@@ -20,10 +22,12 @@ organizer last saved the record; `synced_at` is when start.gg was last read.
 
 The save-time job (handle_startgg_lookup) runs after the bot has saved the
 record; `details` (src/commands/event/event_commands.py) names it, its kind,
-type and games, the reply text, and the dates it was saved with. The scheduled
-job (startgg_refresh.py) calls refresh_event with no reply.
+type, games and region, the reply text, and the dates it was saved with. The
+scheduled job (startgg_refresh.py) calls refresh_event with no reply, and the
+image-removal job (event_images.py) calls it to put start.gg's image back.
 """
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
@@ -79,6 +83,19 @@ ONLINE = "online"
 # MIRROR: src/commands/event/event_helper.py GAME_LABELS — keep in sync.
 GAME_LABELS = {"aacc": "AACC", "lumina": "Type Lumina"}
 
+# The tags in a start.gg event's name that tie it to a region (docs/events-design.md,
+# "Region tags"), exactly as written: case matters. Only a record's own region's tags
+# are looked for. `SA` and `LATAM` are deliberately not tags (South Africa and Saudi
+# Arabia are EMEA; LATAM covers two regions). Only the worker reads tags.
+# MIRROR: src/commands/event/event_helper.py REGIONS (its keys) — keep in sync; a test holds them equal.
+REGION_TAGS = {
+    "north-america": ("NA", "North America"),
+    "latam-north": ("LAN",),
+    "south-america": ("South America", "BR", "SUD"),
+    "emea": ("EMEA", "EU", "Europe"),
+    "asia": ("Asia", "JP", "SEA", "APAC"),
+}
+
 # The attributes the refresh writes, each only from start.gg.
 # MIRROR: src/database/models/event.py Event.Keys — keep in sync.
 CURRENT_DATES = "current_dates"   # always named through a placeholder (update_expression)
@@ -125,18 +142,48 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _game_starts(tournament: startgg_api.Tournament, game: str) -> list:
-    """The starts of the tournament's events for one game, earliest first; an
-    event with no start doesn't count. Ids compare as integers."""
+def _region_tag_pattern(tags) -> re.Pattern:
+    """Matches any of `tags` where a tag counts in an event's name, case and
+    all: as a whole word (the start or end of the name or whitespace on each
+    side), or as the whole of a pair of parentheses or square brackets,
+    wherever that pair sits. A two-word tag is matched as a whole, with any
+    run of whitespace between its words. Whitespace is any Unicode whitespace
+    (a tab or a non-breaking space counts); punctuation never does."""
+    alternatives = []
+    for tag in tags:
+        escaped = r"\s+".join(re.escape(word) for word in tag.split())
+        alternatives += [rf"(?<!\S){escaped}(?!\S)", rf"\({escaped}\)", rf"\[{escaped}\]"]
+    return re.compile("|".join(alternatives))
+
+
+_REGION_TAG_PATTERNS = {region: _region_tag_pattern(tags) for region, tags in REGION_TAGS.items()}
+
+
+def has_region_tag(name: Optional[str], region: Optional[str]) -> bool:
+    """Whether an event's name carries a tag for `region`. Only that region's
+    tags are looked for; no name, no region, or a region without tags never
+    has one."""
+    pattern = _REGION_TAG_PATTERNS.get(region)
+    return bool(pattern and isinstance(name, str) and pattern.search(name))
+
+
+def _game_starts(tournament: startgg_api.Tournament, game: str, region: Optional[str]) -> list:
+    """The starts of the tournament's events for one game that count for the
+    record's region, earliest first (docs/events-design.md, "Region tags"): an
+    event with no start doesn't count; of the rest, only those tagged for the
+    region when any is, else all. Ids compare as integers."""
     videogame_id = startgg_api.STARTGG_VIDEOGAME_IDS.get(game)
-    return sorted(start for event_videogame, start in tournament.events if event_videogame == videogame_id and start)
+    events = [event for event in tournament.events if event.videogame_id == videogame_id and event.start]
+    tagged = [event for event in events if has_region_tag(event.name, region)]
+    return sorted(event.start for event in (tagged or events))
 
 
-def next_start(tournament: startgg_api.Tournament, game: str, now: str) -> Optional[str]:
-    """The start of the game's soonest event that hasn't started: one starting
-    exactly `now` counts, one already under way doesn't. When all have started,
-    the most recent one's start; with none, the tournament's start."""
-    starts = _game_starts(tournament, game)
+def next_start(tournament: startgg_api.Tournament, game: str, region: Optional[str], now: str) -> Optional[str]:
+    """The start of the game's soonest event (of those that count for the
+    region) that hasn't started: one starting exactly `now` counts, one already
+    under way doesn't. When all have started, the most recent one's start; with
+    none, the tournament's start."""
+    starts = _game_starts(tournament, game, region)
     upcoming = [start for start in starts if start >= now]
     if upcoming:
         return upcoming[0]
@@ -148,43 +195,44 @@ def _until(start: Optional[str], end: Optional[str]) -> Optional[str]:
     return end if end and start and end >= start else start
 
 
-def current_dates_map(tournament: startgg_api.Tournament, games, now: str) -> Optional[dict]:
+def current_dates_map(tournament: startgg_api.Tournament, games, region: Optional[str], now: str) -> Optional[dict]:
     """{game: {"start_at": next_start, "end_at": the tournament's end, or the
     start}} for each of the record's games; None when any game would have no
     start (the tournament has no dates and no event for it)."""
     entries = {}
     for game in games:
-        start = next_start(tournament, game, now)
+        start = next_start(tournament, game, region, now)
         if not start:
             return None
         entries[game] = {"start_at": start, "end_at": _until(start, tournament.end_at)}
     return entries or None
 
 
-def event_span(tournament: startgg_api.Tournament, games) -> tuple:
+def event_span(tournament: startgg_api.Tournament, games, region: Optional[str]) -> tuple:
     """An Online event's overall (start_at, end_at): the earliest start among
-    its games' events, started or not, so it doesn't move while the event runs;
-    else the tournament's start. The end is the tournament's when on or after
-    that start, else the start."""
-    starts = [start for game in games for start in _game_starts(tournament, game)]
+    the events that count for its games and region, started or not, so it
+    doesn't move while the event runs; else the tournament's start. The end is
+    the tournament's when on or after that start, else the start."""
+    starts = [start for game in games for start in _game_starts(tournament, game, region)]
     start = min(starts) if starts else tournament.start_at
     return start, _until(start, tournament.end_at)
 
 
 def record_values(tournament: startgg_api.Tournament, kind: str, event_type: Optional[str], games,
-                  now: str) -> dict:
+                  region: Optional[str], now: str) -> dict:
     """{attribute: value or None (remove)} of what a record takes from its
     tournament, images aside. `games` is None for a job queued by 1.2.0, which
     didn't send them: then `current_dates` and the old attributes are left as they
-    are, and an Online event takes the tournament's own dates."""
+    are, and an Online event takes the tournament's own dates. `region` is None
+    for a job queued before region tags: then every event counts."""
     online = event_type == ONLINE
     values = {}
     if online and games is not None:
-        values[CURRENT_DATES] = current_dates_map(tournament, games, now)
+        values[CURRENT_DATES] = current_dates_map(tournament, games, region, now)
         values.update(dict.fromkeys(LEGACY_FIELDS))
     if kind == STANDALONE:
         if online and games:
-            values["start_at"], values["end_at"] = event_span(tournament, games)
+            values["start_at"], values["end_at"] = event_span(tournament, games, region)
         else:
             values["start_at"], values["end_at"] = tournament.start_at, tournament.end_at
     return values
@@ -214,11 +262,16 @@ def update_expression(values: dict) -> tuple[str, dict, dict]:
 
 
 def refresh_event(table, owner_id: str, event_id: str, kind: str, event_type: Optional[str], games,
-                  event_url: str, slug: Optional[str], short_name: Optional[str], hand_set=()) -> Refresh:
+                  region: Optional[str], event_url: str, slug: Optional[str], short_name: Optional[str],
+                  hand_set=()) -> Refresh:
     """Reads the tournament `event_url` leads to and writes what the record
     takes from it, only if the record still exists with this link, kind and
     type. A standalone event that would get no start is a failed lookup; an
     online record that would get no `current_dates` has it removed.
+
+    `region` is the record's own (chosen by its organizer, never read from
+    start.gg): of a game's events, those tagged for it count when any is
+    ("Region tags"). None, from a job queued before tags, counts every event.
 
     `hand_set` names the image attributes the caller saw set by hand: those are
     left out of the write. Each image written is guarded too (absent, or on
@@ -226,7 +279,7 @@ def refresh_event(table, owner_id: str, event_id: str, kind: str, event_type: Op
     write (CHANGED) instead of being replaced."""
     try:
         tournament = startgg_api.find_tournament(slug, short_name)
-        values = record_values(tournament, kind, event_type, games, _now())
+        values = record_values(tournament, kind, event_type, games, region, _now())
         if kind == STANDALONE and values["start_at"] is None:
             raise startgg_api.StartggLookupError(worker_messages.STARTGG_NO_DATES)
     except startgg_api.StartggLookupError as e:
@@ -305,7 +358,7 @@ def handle_startgg_lookup(details: dict, aws_services: AWSServices) -> dict:
         return {"content": worker_messages.EVENT_CHANGED}
     dated = details["kind"] == STANDALONE
     result = refresh_event(aws_services.dynamodb_table, details["owner_id"], details["event_id"], details["kind"],
-                           details.get("event_type"), details.get("games"), details["event_url"],
+                           details.get("event_type"), details.get("games"), details.get("region"), details["event_url"],
                            details.get("slug"), details.get("short_name"), details.get("hand_set") or ())
     if result.status == FAILED:
         return _failed_lookup_reply(details, dated, result.reason)

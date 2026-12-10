@@ -18,6 +18,7 @@ from commands.models.modal_response import ModalResponse, SelectField, TextField
 from database.models.event import Event
 
 # The five regions, in order: stored value -> label.
+# MIRROR: jobs/deferred_worker/startgg_lookup.py REGION_TAGS (keyed by these) — keep in sync.
 REGIONS = {
     "north-america": "North America",
     "latam-north": "LATAM North",
@@ -133,6 +134,8 @@ LINK_LABELS = {EVENT_URL: "event link", COMMUNITY_URL: "community link"}
 
 FREQUENCY_HINT = "How often this event runs (e.g. First Wed. of the month, Biweekly, etc.)"
 STARTGG_HINT = "A start.gg tournament link fills in the dates for you"
+# Region tags (docs/events-design.md, "Region tags"). Discord limit: 100 characters.
+SERIES_LINK_HINT = "If supporting multiple regions in 1 tourney, tag region name in event name (e.g. NA, (NA), or [NA])"
 MAJOR_LINK_HINT = "Its start.gg tournament, e.g. https://www.start.gg/tournament/frosty-faustings-xix-2027"
 STARTS_HINT = "YYYY-MM-DD HH:MM, 24-hour, in the time zone below. Leave empty with a start.gg link"
 ENDS_HINT = "Optional. Same format and time zone"
@@ -519,7 +522,8 @@ def build_series_form(custom_id: str, event: Optional[Event] = None) -> ModalRes
     fields = [
         TextField(FREQUENCY, "Frequency", FREQUENCY_MAX, required=True, value=value(FREQUENCY),
                   description=FREQUENCY_HINT),
-        TextField(EVENT_URL, "Event link", LINK_MAX, required=False, value=value(EVENT_URL)),
+        TextField(EVENT_URL, "Event link", LINK_MAX, required=False, value=value(EVENT_URL),
+                  description=SERIES_LINK_HINT),
         TextField(DESCRIPTION, "Description", DESCRIPTION_MAX, required=False, paragraph=True, value=value(DESCRIPTION)),
         TextField(COMMUNITY_URL, "Community link", LINK_MAX, required=False, value=value(COMMUNITY_URL)),
     ]

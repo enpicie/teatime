@@ -9,7 +9,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Optional
+from typing import NamedTuple, Optional
 from urllib.parse import urljoin, urlsplit
 
 import boto3
@@ -66,6 +66,7 @@ TOURNAMENT_QUERY = """
                 type
             }
             events(limit: $eventLimit, filter: {videogameId: $videogameIds}) {
+                name
                 startAt
                 videogame {
                     id
@@ -86,6 +87,15 @@ MAX_IMAGE_URL_LENGTH = 2000
 _IMAGE_URL_CHARS = re.compile(r"[!-\[\]-~]+")
 
 
+class GameEvent(NamedTuple):
+    """One of a tournament's events for Teatime's games. `start` is None when
+    start.gg gives none (an event has no end on start.gg); `name` is None when
+    it gives no name, and then carries no region tag."""
+    videogame_id: int
+    start: Optional[str]
+    name: Optional[str]
+
+
 @dataclass
 class Tournament:
     """What the lookup gives an event. Times are UTC ISO 8601, both None when
@@ -93,8 +103,7 @@ class Tournament:
     isn't allowed, is None."""
     slug: str
     short_slug: Optional[str] = None
-    # (start.gg videogame id, start) of each of its events for Teatime's games;
-    # a start is None when start.gg gives none. An event has no end on start.gg.
+    # A GameEvent for each of its events for Teatime's games.
     events: tuple = ()
     start_at: Optional[str] = None
     end_at: Optional[str] = None
@@ -263,8 +272,8 @@ def _get_tournament(slug: str) -> Tournament:
 
 
 def _game_events(events: object) -> tuple:
-    """((videogame id, start), ...) for each event that names a videogame id;
-    anything that isn't a list of events is none."""
+    """A GameEvent for each event that names a videogame id; anything that
+    isn't a list of events is none, and a name that isn't a string is None."""
     found = []
     for event in events if isinstance(events, list) else []:
         videogame = event.get("videogame") if isinstance(event, dict) else None
@@ -272,5 +281,6 @@ def _game_events(events: object) -> tuple:
             videogame_id = int((videogame or {}).get("id"))
         except (TypeError, ValueError):
             continue
-        found.append((videogame_id, _to_utc(event.get("startAt"))))
+        name = event.get("name")
+        found.append(GameEvent(videogame_id, _to_utc(event.get("startAt")), name if isinstance(name, str) else None))
     return tuple(found)

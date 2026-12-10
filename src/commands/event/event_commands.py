@@ -85,6 +85,9 @@ def startgg_details(saved: Event) -> dict:
         "event_type": saved.event_type,
         # An online record's `current_dates` has one entry per game.
         "games": saved.games,
+        # The record's region: of a game's events, those tagged for it count
+        # (docs/events-design.md, "Region tags").
+        "region": saved.region,
         "event_url": saved.event_url,
         "slug": event_helper.startgg_slug(saved.event_url),
         # Set when the link is a short link: the worker finds the slug first.

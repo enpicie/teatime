@@ -392,6 +392,12 @@ class TestForms(unittest.TestCase):
                     self.assertLessEqual(len(label.get("description", "")), 100)
                     self.assertLessEqual(len(label["component"]["custom_id"]), 100)
 
+    def test_the_series_event_link_explains_region_tags(self):
+        for modal in (event_helper.build_series_form("series-new|0|a|M").to_dict(),
+                      event_helper.build_series_form("series-save|d1|abc123", _event()).to_dict()):
+            [link] = [c for c in modal["data"]["components"] if c["component"]["custom_id"] == "event_url"]
+            self.assertEqual(link["description"], event_helper.SERIES_LINK_HINT)
+
     def test_the_time_zone_field_is_a_required_single_select_on_the_regions_zone(self):
         modal = event_helper.build_event_form("event-new|o|4|a|M", "online", "asia").to_dict()
         [zone] = [c for c in modal["data"]["components"] if c["component"]["custom_id"] == "timezone"]

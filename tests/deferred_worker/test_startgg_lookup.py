@@ -595,8 +595,11 @@ AACC_START, LUMINA_START = "2026-12-03T01:30:00Z", "2026-12-04T01:30:00Z"
 TOURNAMENT_START, TOURNAMENT_END = "2026-12-03T01:30:00Z", "2026-12-04T04:30:00Z"
 
 
-def _event(videogame_id, start):
-    return {"startAt": start, "videogame": {"id": videogame_id}}
+def _event(videogame_id, start, name=None):
+    event = {"startAt": start, "videogame": {"id": videogame_id}}
+    if name is not None:
+        event["name"] = name
+    return event
 
 
 class TestCurrentMap(_WorkerCase):
@@ -804,6 +807,217 @@ class TestCurrentMap(_WorkerCase):
         import database.models.event as event_model
         self.assertEqual(set(worker_startgg_api.STARTGG_VIDEOGAME_IDS), set(event_model.GAMES))
         self.assertEqual(worker_startgg_api.STARTGG_VIDEOGAME_IDS, {"aacc": 22407, "lumina": 36865})
+
+
+class TestRegionTagMatching(unittest.TestCase):
+    """Where a tag counts in a start.gg event's name (docs/events-design.md, "Region tags")."""
+    def test_a_tag_counts_as_a_whole_word_or_the_whole_of_a_bracket_pair(self):
+        for name in ("Lumina NA", "NA Lumina", "NA", "Lumina NA Top 8", "Lumina (NA)", "Lumina(NA)", "[NA] Lumina",
+                     "Lumina [NA]", "[NA]Lumina", "Lumina North America", "North America Lumina",
+                     "Lumina (North America)", "[North America] Lumina"):
+            with self.subTest(name=name):
+                self.assertTrue(startgg_lookup.has_region_tag(name, "north-america"))
+
+    def test_any_whitespace_bounds_a_tag_and_separates_a_two_word_tag(self):
+        for name in ("Lumina NA", "Lumina\tNA", "Lumina NA\n", "Lumina  NA  Top 8", "　NA",
+                     "Lumina North  America", "Lumina North America", "Lumina (North  America)",
+                     "[North\tAmerica] Lumina", "Lumina ( NA )", "Lumina [ NA ]"):
+            with self.subTest(name=name):
+                self.assertTrue(startgg_lookup.has_region_tag(name, "north-america"))
+
+    def test_punctuation_still_never_bounds_a_tag(self):
+        for name in ("Lumina NA:", "Lumina NA,", "NA's Lumina", "Lumina NA.", "Lumina (NA )", "Lumina North-\tAmerica"):
+            with self.subTest(name=name):
+                self.assertFalse(startgg_lookup.has_region_tag(name, "north-america"))
+
+    def test_these_carry_no_tag(self):
+        for name in ("Lumina-NA", "Lumina (NA]", "Lumina [NA)", "Lumina (NA", "Lumina NA)", "Lumina na", "Lumina Na",
+                     "NAtionals", "FINAL", "Lumina NA-EU", "Lumina NA/EU", "Lumina (NA EU)", "Lumina North-America",
+                     "Lumina NorthAmerica", "Lumina north america", "Lumina North", "Lumina America", "Lumina", ""):
+            with self.subTest(name=name):
+                self.assertFalse(startgg_lookup.has_region_tag(name, "north-america"))
+
+    def test_eu_follows_the_same_rule_and_case_matters(self):
+        for name, tagged in (("Lumina EU", True), ("EU Lumina", True), ("Lumina (EU)", True), ("Lumina(EU)", True),
+                             ("[EU] Lumina", True), ("Lumina Europe", True), ("Lumina-EU", False), ("(EU", False),
+                             ("[EU)", False), ("EUROPE", False), ("eu", False), ("Eu", False)):
+            with self.subTest(name=name):
+                self.assertEqual(startgg_lookup.has_region_tag(name, "emea"), tagged)
+
+    def test_each_regions_tags(self):
+        for region, tags in {"north-america": ("NA", "North America"), "latam-north": ("LAN",),
+                             "south-america": ("South America", "BR", "SUD"), "emea": ("EMEA", "EU", "Europe"),
+                             "asia": ("Asia", "JP", "SEA", "APAC")}.items():
+            for tag in tags:
+                with self.subTest(region=region, tag=tag):
+                    self.assertTrue(startgg_lookup.has_region_tag(f"Lumina {tag}", region))
+                    self.assertTrue(startgg_lookup.has_region_tag(f"[{tag}] Lumina", region))
+
+    def test_only_the_records_own_regions_tags_are_looked_for(self):
+        for region in ("latam-north", "south-america", "emea", "asia"):
+            with self.subTest(region=region):
+                self.assertFalse(startgg_lookup.has_region_tag("Lumina NA", region))
+                self.assertFalse(startgg_lookup.has_region_tag("Lumina (North America)", region))
+
+    def test_sa_and_latam_are_not_tags(self):
+        for region in startgg_lookup.REGION_TAGS:
+            for name in ("Lumina SA", "Lumina LATAM", "Lumina (SA)", "[LATAM] Lumina"):
+                with self.subTest(region=region, name=name):
+                    self.assertFalse(startgg_lookup.has_region_tag(name, region))
+
+    def test_no_name_or_no_region_has_no_tag(self):
+        self.assertFalse(startgg_lookup.has_region_tag(None, "north-america"))
+        self.assertFalse(startgg_lookup.has_region_tag("Lumina NA", None))
+        self.assertFalse(startgg_lookup.has_region_tag("Lumina NA", "moon"))
+
+    def test_every_region_teatime_knows_has_tags(self):
+        import commands.event.event_helper as event_helper
+        self.assertEqual(set(startgg_lookup.REGION_TAGS), set(event_helper.REGIONS))
+
+
+# Two regions' brackets of one game in one tournament behind one short link.
+EARLY, LATE = _ts(2026, 12, 4, 1, 30), _ts(2026, 12, 4, 19)
+EARLY_AT, LATE_AT = "2026-12-04T01:30:00Z", "2026-12-04T19:00:00Z"
+
+
+class TestRegionTagsInTheLookup(_WorkerCase):
+    """Of a game's events, those tagged for the record's region count when any
+    is; else all do. The record's region is its own, sent by the caller."""
+    def setUp(self):
+        super().setUp()
+        patcher = patch.object(startgg_lookup, "_now", return_value="2026-12-02T12:00:00Z")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tournament(self, events):
+        self.mock_post.return_value = _startgg_answer({**TestCurrentMap.MIDWEEK, "events": events})
+
+    def as_series(self, games, region, event_id=EVENT_ID):
+        """A series record of `region`, and the job the bot queues for it."""
+        item = {**self.saved(), "event_id": event_id, "SK": f"EVENT#{event_id}", "kind": "series", "type": "online",
+                "event_url": TestCurrentMap.SERIES["event_url"], "frequency": "Weekly", "games": games,
+                "region": region}
+        self.table.put_item(Item=item)
+        return {**TestCurrentMap.SERIES, "event_id": event_id, "games": games, "region": region}
+
+    def as_online(self, games, region):
+        self.set_saved(type="online", games=games, timezone="America/New_York", region=region)
+        return {**TestCurrentMap.ONLINE, "games": games, "region": region}
+
+    def current(self, event_id=EVENT_ID):
+        item = self.table.get_item(Key={"PK": f"ORG#{ORG}", "SK": f"EVENT#{event_id}"})["Item"]
+        return {game: entry["start_at"] for game, entry in item["current_dates"].items()}
+
+    def test_na_and_eu_records_on_one_tournament_each_get_their_own_events_date(self):
+        self.tournament([_event(LUMINA, EARLY, "Lumina NA"), _event(LUMINA, LATE, "Lumina EU")])
+        self.run_job(self.as_series(["lumina"], "north-america"))
+        self.run_job(self.as_series(["lumina"], "emea", event_id="eu0001"))
+        self.assertEqual(self.current(), {"lumina": EARLY_AT})
+        self.assertEqual(self.current("eu0001"), {"lumina": LATE_AT})
+        self.assert_written_clean()
+
+    def test_bracketed_and_two_word_tags_tell_the_regions_apart(self):
+        for na_name, eu_name in (("Lumina (NA)", "Lumina (EU)"), ("[NA] Lumina", "[EU] Lumina"),
+                                 ("Lumina(NA)", "Lumina(EU)"), ("Lumina North America", "Lumina Europe")):
+            with self.subTest(na=na_name, eu=eu_name):
+                self.tournament([_event(LUMINA, EARLY, na_name), _event(LUMINA, LATE, eu_name)])
+                self.run_job(self.as_series(["lumina"], "emea"))
+                self.assertEqual(self.current(), {"lumina": LATE_AT})
+                self.run_job(self.as_series(["lumina"], "north-america"))
+                self.assertEqual(self.current(), {"lumina": EARLY_AT})
+
+    def test_an_untagged_tag_shaped_name_counts_like_no_tag(self):
+        # None of these carries the NA tag: no NA event is tagged, so both count.
+        for na_name in ("Lumina-NA", "Lumina na", "Lumina (NA]", "NAtionals"):
+            with self.subTest(name=na_name):
+                self.tournament([_event(LUMINA, LATE, na_name), _event(LUMINA, EARLY, "Lumina EU")])
+                self.run_job(self.as_series(["lumina"], "north-america"))
+                self.assertEqual(self.current(), {"lumina": EARLY_AT})   # the soonest of both
+
+    def test_another_regions_tag_is_never_read(self):
+        # The documented consequence: an NA record on `Lumina` + `Lumina EU` finds no NA tag
+        # and counts both, so it shows the EU bracket when that is sooner.
+        self.tournament([_event(LUMINA, LATE, "Lumina"), _event(LUMINA, EARLY, "Lumina EU")])
+        self.run_job(self.as_series(["lumina"], "north-america"))
+        self.assertEqual(self.current(), {"lumina": EARLY_AT})   # the `Lumina EU` event's start, the sooner
+        # Naming the first `Lumina NA` fixes it.
+        self.tournament([_event(LUMINA, LATE, "Lumina NA"), _event(LUMINA, EARLY, "Lumina EU")])
+        self.run_job(self.as_series(["lumina"], "north-america"))
+        self.assertEqual(self.current(), {"lumina": LATE_AT})   # the `Lumina NA` event's start
+
+    def test_untagged_events_all_count_as_before(self):
+        # One region's brackets in one tournament (two midweeks) need no tags.
+        self.tournament([_event(LUMINA, LATE, "Lumina Week 2"), _event(LUMINA, EARLY, "Lumina Week 1")])
+        self.run_job(self.as_series(["lumina"], "north-america"))
+        self.assertEqual(self.current(), {"lumina": EARLY_AT})
+
+    def test_an_event_with_two_regions_tags_counts_for_both(self):
+        both = _ts(2026, 12, 6)
+        self.tournament([_event(LUMINA, EARLY, "Lumina"), _event(LUMINA, both, "Lumina NA EU")])
+        for region in ("north-america", "emea"):
+            with self.subTest(region=region):
+                self.run_job(self.as_series(["lumina"], region))
+                self.assertEqual(self.current(), {"lumina": "2026-12-06T00:00:00Z"})
+
+    def test_a_tagged_event_that_has_started_wins_over_an_untagged_upcoming_one(self):
+        self.tournament([_event(LUMINA, _ts(2026, 12, 1), "Lumina NA"), _event(LUMINA, EARLY, "Lumina EU")])
+        self.run_job(self.as_series(["lumina"], "north-america"))
+        self.assertEqual(self.current(), {"lumina": "2026-12-01T00:00:00Z"})   # the most recent counted start
+
+    def test_a_tagged_event_with_no_start_doesnt_count(self):
+        self.tournament([_event(LUMINA, None, "Lumina NA"), _event(LUMINA, LATE, "Lumina EU")])
+        self.run_job(self.as_series(["lumina"], "north-america"))
+        self.assertEqual(self.current(), {"lumina": LATE_AT})   # no NA event with a start: all count
+
+    def test_a_series_with_both_games_where_only_one_game_is_tagged(self):
+        aacc = _ts(2026, 12, 3, 1, 30)
+        self.tournament([_event(AACC, aacc, "AACC"),
+                         _event(LUMINA, EARLY, "Lumina NA"), _event(LUMINA, LATE, "Lumina EU")])
+        self.run_job(self.as_series(["aacc", "lumina"], "emea"))
+        self.assertEqual(self.current(), {"aacc": AACC_START, "lumina": LATE_AT})
+        self.run_job(self.as_series(["aacc", "lumina"], "north-america"))
+        self.assertEqual(self.current(), {"aacc": AACC_START, "lumina": EARLY_AT})
+        self.assert_written_clean()
+
+    def test_an_online_events_span_uses_only_the_events_that_count(self):
+        # The EU AACC bracket is the tournament's earliest event; an NA record's span starts at
+        # the earliest event that counts for it, the NA AACC bracket.
+        self.tournament([_event(AACC, _ts(2026, 12, 3, 1, 30), "AACC EU"), _event(AACC, _ts(2026, 12, 3, 9), "AACC NA"),
+                         _event(LUMINA, LATE, "Lumina NA"), _event(LUMINA, EARLY, "Lumina EU")])
+        self.run_job(self.as_online(["aacc", "lumina"], "north-america"))
+        saved = self.saved()
+        self.assertEqual((saved["start_at"], saved["end_at"]), ("2026-12-03T09:00:00Z", TOURNAMENT_END))
+        self.assertEqual(self.current(), {"aacc": "2026-12-03T09:00:00Z", "lumina": LATE_AT})
+        self.assert_written_clean()
+
+    def test_a_job_queued_before_region_tags_counts_every_event(self):
+        self.tournament([_event(LUMINA, LATE, "Lumina NA"), _event(LUMINA, EARLY, "Lumina EU")])
+        details = self.as_series(["lumina"], "north-america")
+        self.run_job({k: v for k, v in details.items() if k != "region"})
+        self.assertEqual(self.current(), {"lumina": EARLY_AT})   # the soonest, the EU one
+        self.assert_written_clean()
+
+    def test_majors_and_regionals_take_the_tournaments_dates_whatever_the_tags(self):
+        self.tournament([_event(AACC, _ts(2026, 12, 3, 9), "AACC NA"), _event(AACC, _ts(2026, 12, 3, 12), "AACC EU")])
+        for event_type in ("major", "regional"):
+            with self.subTest(event_type=event_type):
+                self.set_saved(type=event_type)
+                self.run_job({**DETAILS, "event_type": event_type, "games": ["aacc"], "region": "north-america"})
+                saved = self.saved()
+                self.assertEqual((saved["start_at"], saved["end_at"]), (TOURNAMENT_START, TOURNAMENT_END))
+                self.assertNotIn("current_dates", saved)
+
+    def test_the_query_reads_each_events_name(self):
+        self.tournament([])
+        self.run_job(self.as_series(["lumina"], "north-america"))
+        query = self.mock_post.call_args.kwargs["json"]["query"]
+        self.assertRegex(query, r"events\([^)]*\)\s*\{\s*name\s+startAt\s+videogame")
+
+    def test_a_name_that_isnt_text_carries_no_tag(self):
+        self.tournament([{"name": 7, "startAt": LATE, "videogame": {"id": LUMINA}},
+                         _event(LUMINA, EARLY, "Lumina EU")])
+        self.run_job(self.as_series(["lumina"], "north-america"))
+        self.assertEqual(self.current(), {"lumina": EARLY_AT})
 
 
 class TestTheLiveMidweekMelting(_WorkerCase):

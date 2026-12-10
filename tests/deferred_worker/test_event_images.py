@@ -231,6 +231,16 @@ class TestRemoveImage(ImageCase):
             slot="icon", name="Frosty Faustings XIX")})
         record_invariant.assert_clean(self, self.saved())
 
+    def test_the_lookup_after_a_removal_gets_the_records_region(self):
+        # It rewrites an online record's dates too, so it follows the record's region tags.
+        key, url = self.hand_set()
+        self.answer(IMAGES)
+        real = startgg_lookup.refresh_event
+        with patch.object(startgg_lookup, "refresh_event", side_effect=real) as spy:
+            self.remove(url, region="emea")
+        self.assertEqual(spy.call_args.args[6], "emea")
+        self.assertEqual(self.saved()["icon_url"], ICON)
+
     def test_a_tournament_without_that_image_leaves_none(self):
         key, url = self.hand_set()
         self.answer([{"url": BANNER, "type": "banner"}])
