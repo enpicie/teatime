@@ -847,14 +847,14 @@ class TestRegionTagMatching(unittest.TestCase):
     def test_each_regions_tags(self):
         for region, tags in {"north-america": ("NA", "North America"), "latam-north": ("LAN",),
                              "south-america": ("South America", "BR", "SUD"), "emea": ("EMEA", "EU", "Europe"),
-                             "asia": ("Asia", "JP", "SEA", "APAC")}.items():
+                             "asia": ("Asia", "JP", "SEA", "APAC"), "oce": ("OCE", "Oceania", "AU", "NZ")}.items():
             for tag in tags:
                 with self.subTest(region=region, tag=tag):
                     self.assertTrue(startgg_lookup.has_region_tag(f"Lumina {tag}", region))
                     self.assertTrue(startgg_lookup.has_region_tag(f"[{tag}] Lumina", region))
 
     def test_only_the_records_own_regions_tags_are_looked_for(self):
-        for region in ("latam-north", "south-america", "emea", "asia"):
+        for region in ("latam-north", "south-america", "emea", "asia", "oce"):
             with self.subTest(region=region):
                 self.assertFalse(startgg_lookup.has_region_tag("Lumina NA", region))
                 self.assertFalse(startgg_lookup.has_region_tag("Lumina (North America)", region))

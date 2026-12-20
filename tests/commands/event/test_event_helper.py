@@ -25,7 +25,7 @@ def _event(kind="series", event_type="online", **kwargs) -> Event:
 
 class TestChoices(unittest.TestCase):
     def test_regions_are_the_five_in_order(self):
-        self.assertEqual(list(event_helper.REGIONS), ["north-america", "latam-north", "south-america", "emea", "asia"])
+        self.assertEqual(list(event_helper.REGIONS), ["north-america", "latam-north", "south-america", "emea", "asia", "oce"])
         with self.assertRaises(EventInputError):
             event_helper.check_region("europe")
 

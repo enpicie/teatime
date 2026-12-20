@@ -17,7 +17,7 @@ import utils.message_helper as message_helper
 from commands.models.modal_response import ModalResponse, SelectField, TextField
 from database.models.event import Event
 
-# The five regions, in order: stored value -> label.
+# The six regions, in order: stored value -> label.
 # MIRROR: jobs/deferred_worker/startgg_lookup.py REGION_TAGS (keyed by these) — keep in sync.
 REGIONS = {
     "north-america": "North America",
@@ -25,6 +25,7 @@ REGIONS = {
     "south-america": "South America",
     "emea": "EMEA",
     "asia": "Asia",
+    "oce": "OCE",
 }
 
 
@@ -104,6 +105,7 @@ REGION_ZONES = {
     "south-america": "America/Sao_Paulo",
     "emea": "Europe/Paris",
     "asia": "Asia/Tokyo",
+    "oce": "Australia/Sydney",
 }
 
 # Links must be https and on one of these hosts (or a subdomain, e.g. www.start.gg).

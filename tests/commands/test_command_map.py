@@ -85,7 +85,7 @@ class TestCommandMap(unittest.TestCase):
             return [(o["name"], o["required"], o.get("autocomplete", False),
                      [c["value"] for c in o.get("choices", [])]) for o in options(name)]
 
-        regions = ["north-america", "latam-north", "south-america", "emea", "asia"]
+        regions = ["north-america", "latam-north", "south-america", "emea", "asia", "oce"]
         games = ["aacc", "lumina", "both"]
         self.assertEqual(shape("series-add"), [("name", True, False, []), ("game", True, False, games),
                                                ("region", True, False, regions)])

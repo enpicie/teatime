@@ -32,7 +32,7 @@ KIND_TYPE_PAIRS = (("series", "online"), ("standalone", "online"), ("standalone"
 # MIRROR: src/commands/event/event_helper.py GAME_CHOICES games — keep in sync.
 GAME_LISTS = ({"aacc"}, {"lumina"}, {"aacc", "lumina"})
 # MIRROR: src/commands/event/event_helper.py REGIONS keys — keep in sync.
-REGIONS = ("north-america", "latam-north", "south-america", "emea", "asia")
+REGIONS = ("north-america", "latam-north", "south-america", "emea", "asia", "oce")
 # MIRROR: src/commands/event/event_helper.py TIMEZONES keys — keep in sync.
 TIMEZONES = (
     "America/Los_Angeles", "America/Denver", "America/Chicago", "America/New_York", "America/Mexico_City",

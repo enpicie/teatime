@@ -94,6 +94,7 @@ REGION_TAGS = {
     "south-america": ("South America", "BR", "SUD"),
     "emea": ("EMEA", "EU", "Europe"),
     "asia": ("Asia", "JP", "SEA", "APAC"),
+    "oce": ("OCE", "Oceania", "AU", "NZ"),
 }
 
 # The attributes the refresh writes, each only from start.gg.

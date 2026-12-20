@@ -72,7 +72,7 @@ code; stored lists stay true.
 | `owner_id` | ✓ | ✓ | ✓ | `d` + the creator's Discord id | bot |
 | `kind`, `type` | `series`, `online` | `standalone`, `online` | `standalone`, `major`/`regional` | fixed at creation | command |
 | `games` | ✓ | ✓ | ✓ | fixed at creation | command |
-| `region` | ✓ | ✓ | ✓ | `north-america`, `latam-north`, `south-america`, `emea`, `asia`; fixed at creation | command |
+| `region` | ✓ | ✓ | ✓ | `north-america`, `latam-north`, `south-america`, `emea`, `asia`, `oce`; fixed at creation | command |
 | `name` | ✓ | ✓ | ✓ | 1–80 characters; fixed at creation | command |
 | `organizer_discord_id` | ✓ | ✓ | ✓ | the creator's Discord id (17–20 digits); never changes | bot |
 | `organizer_name` | ✓ | ✓ | ✓ | the creator's display name, 1–80; refreshed when the owner saves | bot |
@@ -163,7 +163,8 @@ Times are stored in UTC; Discord and sites show them in each reader's zone.
   Ends, `end_at` is `start_at`.
 - **Time zone** is a dropdown in the same form; the dates are read in it, and it is stored as
   `timezone`. On add it opens on the region's zone: North America `America/New_York`, LATAM North
-  `America/Mexico_City`, South America `America/Sao_Paulo`, EMEA `Europe/Paris`, Asia `Asia/Tokyo`.
+  `America/Mexico_City`, South America `America/Sao_Paulo`, EMEA `Europe/Paris`, Asia `Asia/Tokyo`,
+  OCE `Australia/Sydney`.
   On edit it opens on the stored zone and shows the dates as typed; changing it re-reads the shown
   times in the new zone. Converted with `zoneinfo` (`fold=0` in a daylight-saving gap or overlap),
   from the `tzdata` package.
@@ -321,7 +322,7 @@ up. `/help` reads nothing. Every reply is private to the caller.
 | `/remove-banner` | `event` (pick list) | Remove / Cancel buttons, for a banner set by hand |
 
 - `game`: Actress Again Current Code (`aacc`), Type Lumina (`lumina`), Both (`both`). `region`: the
-  five regions.
+  six regions.
 - **Pick lists** (autocomplete): the caller's records (every record for an admin) whose name contains
   what was typed, up to 25, labelled `Name (Region, Type label, games)`. `/series-edit` lists series
   and `/event-edit` standalone events, both only records that satisfy the invariant; the four image
@@ -559,6 +560,7 @@ events', so tags don't apply to them.
 | South America | `South America`, `BR`, `SUD` |
 | EMEA | `EMEA`, `EU`, `Europe` |
 | Asia | `Asia`, `JP`, `SEA`, `APAC` |
+| OCE | `OCE`, `Oceania`, `AU`, `NZ` |
 
 - **Where a tag counts in a name:** exactly as written above (case matters), either as a whole word,
   with the start or end of the name or whitespace on each side (`Lumina EU`, `EU Lumina`), or as
